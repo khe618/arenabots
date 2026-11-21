@@ -1,4 +1,18 @@
-"""BotProcess: run a bot host subprocess and talk to it with wall-clock budgets."""
+"""BotProcess: run a bot host subprocess and talk to it with wall-clock budgets.
+
+Bots are adversarial. A bot can reach its host's real protocol stdout (it runs in the same
+process), so nothing it sends is trusted beyond what a well-behaved host would send:
+
+- The referee never writes to a bot's stdin itself: a writer thread does, so a bot that stops
+  reading can only block that thread, never the referee.
+- At most one request is outstanding. Its reply is accepted only if it carries the request's
+  step and arrived after the writer started writing that request (no replies sent ahead).
+- A host answers each request with exactly one line, so a bot that sends more lines than it
+  was sent requests (spoofed or flooded replies) is killed on the spot.
+- Messages are stamped with their arrival time by the reader thread; a request's clock starts
+  when the writer starts writing it, so time a bot spends not draining stdin is its own, and a
+  request that cannot be delivered (pipe still full) is a missed step charged its limit.
+"""
 from __future__ import annotations
 
 import os
@@ -12,17 +26,30 @@ from pathlib import Path
 from arenabots import protocol
 
 LOG_CAP_BYTES = 1_000_000
+SPARE_LINES = 1  # the host may send an init error before it has read anything
+
+
+class _Request:
+    __slots__ = ("step", "written")
+
+    def __init__(self, step: int):
+        self.step = step
+        self.written: float | None = None  # set by the writer thread just before it writes
 
 
 class BotProcess:
     def __init__(self, bot_dir: Path, log_path: Path | None = None):
         self.bot_dir = Path(bot_dir).resolve()
         self.log_path = Path(log_path) if log_path is not None else None
-        self._q: queue.Queue = queue.Queue()
+        self._q: queue.Queue = queue.Queue()  # (msg, or None for EOF; arrival time)
+        self._peek = None  # an item from _q that arrived after the deadline last waited on
+        self._wq: queue.Queue = queue.Queue()  # (request or None, line) for the writer; None stops it
         self._closed = False
         self._failed = False
-        self._in_flight = 0  # act requests sent whose reply has not been consumed yet
+        self._out: _Request | None = None  # the act request whose reply has not been accepted
         self._req = None  # (step, clock start, held-back line or None) between send_act and collect
+        self._lines_in = 0  # lines received from the host (reader thread)
+        self._lines_out = 0  # lines handed to the pipe (writer thread)
         self._threads: list[threading.Thread] = []
         env = dict(os.environ, PYTHONUNBUFFERED="1")
         # Open the log here so a bad path surfaces to the caller instead of silently
@@ -44,14 +71,32 @@ class BotProcess:
             if log_file is not None:
                 log_file.close()
             raise
+        self._writer = self._spawn(self._write_stdin)
         self._spawn(self._read_stdout)
         if log_file is not None:
             self._spawn(lambda: self._pump_stderr(log_file))
 
-    def _spawn(self, target) -> None:
+    def _spawn(self, target) -> threading.Thread:
         t = threading.Thread(target=target, daemon=True)
         t.start()
         self._threads.append(t)
+        return t
+
+    def _write_stdin(self) -> None:
+        while True:
+            item = self._wq.get()
+            if item is None:
+                return
+            req, line = item
+            if req is not None:
+                req.written = time.perf_counter()
+            self._lines_out += 1
+            try:
+                self._proc.stdin.write(line)
+                self._proc.stdin.flush()
+            except (OSError, ValueError):
+                self._failed = True
+                return
 
     def _read_stdout(self) -> None:
         # Each message is stamped with its arrival time here, in the reader thread, so a bot is
@@ -60,6 +105,14 @@ class BotProcess:
         try:
             for line in self._proc.stdout:
                 t = time.perf_counter()
+                self._lines_in += 1
+                if self._lines_in > self._lines_out + SPARE_LINES:
+                    self._failed = True  # unsolicited lines: spoofing or flooding the protocol
+                    try:
+                        self._proc.kill()
+                    except OSError:
+                        pass
+                    break
                 msg = protocol.decode(line)
                 if msg is not None:
                     self._q.put((msg, t))
@@ -92,96 +145,121 @@ class BotProcess:
     def alive(self) -> bool:
         return not self._failed and not self._closed and self._proc.poll() is None
 
-    def _write(self, line: str) -> float | None:
-        """Write one encoded line; the perf_counter time it was fully handed over, or None."""
-        try:
-            self._proc.stdin.write(line)
-            self._proc.stdin.flush()
-            return time.perf_counter()
-        except (OSError, ValueError):
-            self._failed = True
-            return None
+    @property
+    def _in_flight(self) -> int:
+        return 0 if self._out is None else 1
 
-    def _wait(self, want, deadline: float):
-        """Next (message, arrival time) accepted by `want` that arrived by `deadline`, or None on
-        timeout/EOF/error message. Messages already queued are examined even once the deadline
-        has passed (they are judged by when they arrived, not when they are looked at)."""
-        while True:
+    def _next(self, deadline: float):
+        """Next (message, arrival) that arrived by `deadline`, or None. The queue is in arrival
+        order, so the first item stamped after the deadline ends the wait (and is kept for the
+        next one): a flooding bot cannot stretch a step past its deadline."""
+        if self._peek is not None:
+            item, self._peek = self._peek, None
+        else:
             remaining = deadline - time.perf_counter()
             try:
                 item = self._q.get(timeout=remaining) if remaining > 0 else self._q.get_nowait()
             except queue.Empty:
                 return None
+        if item[1] > deadline:
+            self._peek = item
+            return None
+        return item
+
+    def _wait(self, deadline: float, ready: bool = False):
+        """(message, arrival) for READY (ready=True) or for the accepted reply to the outstanding
+        request; None on timeout, EOF or an error message."""
+        while True:
+            item = self._next(deadline)
+            if item is None:
+                return None
             msg, t = item
             if msg is None:
                 self._failed = True
                 return None
-            if msg.get("t") == protocol.ERROR:
+            kind = msg.get("t")
+            if kind == protocol.ERROR:
                 self._failed = True
                 self._kill()
                 return None
-            if msg.get("t") == protocol.ACTION:
-                self._in_flight = max(0, self._in_flight - 1)
-            if want(msg):
-                return (msg, t) if t <= deadline else None
+            if ready:
+                if kind == protocol.READY:
+                    return item
+                continue
+            out = self._out
+            if (kind == protocol.ACTION and out is not None and msg.get("i") == out.step
+                    and out.written is not None and t >= out.written):
+                self._out = None
+                return item
+            # anything else (a reply sent ahead of its request, another step) is discarded
 
     def start_and_reset(self, info: dict, budget_s: float) -> bool:
         deadline = time.perf_counter() + budget_s
-        if self._write(protocol.encode({"t": protocol.RESET, "info": info})) is None:
-            return False
-        ok = self._wait(lambda m: m.get("t") == protocol.READY, deadline) is not None
+        ok = False
+        if self.alive:
+            self._wq.put((None, protocol.encode({"t": protocol.RESET, "info": info})))
+            ok = self._wait(deadline, ready=True) is not None
         if not ok:
             self._failed = True
             self._kill()
         return ok
 
+    def _hand_over(self, step: int, line: str) -> None:
+        self._out = _Request(step)
+        self._wq.put((self._out, line))
+
     def send_act(self, step: int, line: str) -> None:
         """Start step `step` without blocking: `line` is the already-encoded act request
-        (protocol.encode_act). The bot's clock starts once the request is fully written.
+        (protocol.encode_act). The step's deadline runs from now (the hand-over); the bot's
+        clock starts when the writer thread starts writing the request into its pipe, so time
+        the bot spends not draining stdin counts against it but the writer's wake-up does not.
 
-        At most one request is ever in flight: a bot stuck in act stops reading stdin and a full
-        pipe would block us. If the previous reply is still outstanding the request is held
-        back and the clock starts now; collect() writes it once the late reply has arrived."""
+        At most one request is ever outstanding (a bot stuck in act stops reading stdin). If the
+        previous reply has not arrived, the request is held back: collect() hands it over once
+        the late reply is in, within this step's limit, or the step is missed."""
         self._req = None
         if not self.alive:
             return
-        if self._in_flight:
-            self._wait(lambda m: False, float("-inf"))  # consume a late reply already queued
-        if self._in_flight:
-            self._req = (step, time.perf_counter(), line)
+        if self._out is not None:
+            self._wait(float("-inf"))  # take a late reply that has already arrived
+        start = time.perf_counter()
+        if self._out is not None:
+            self._req = (step, start, line)
             return
-        sent = self._write(line)
-        if sent is None:
-            return
-        self._in_flight += 1
-        self._req = (step, sent, None)
+        self._hand_over(step, line)
+        self._req = (step, start, None)
 
     def collect(self, step: int, hard_limit_s: float) -> tuple[list | None, float]:
         """Reply to the request started by send_act(step, ...): (action or None, elapsed).
-        elapsed runs from the request being written to the reply arriving, capped at
-        hard_limit_s when no (timely) reply came."""
+        elapsed runs from the request being written (from the hand-over, for a request that was
+        held back behind a late reply) to the reply arriving, capped at hard_limit_s when no
+        (timely) reply came."""
         req, self._req = self._req, None
         if req is None or req[0] != step:
             return None, 0.0
         _, start, held = req
+        start_at_write = None
         deadline = start + hard_limit_s
 
         def missed() -> tuple[None, float]:
-            return None, min(time.perf_counter() - start, hard_limit_s)
+            return None, min(max(0.0, time.perf_counter() - start), hard_limit_s)
 
         if held is not None:
-            if self._wait(lambda m: self._in_flight == 0, deadline) is None:
+            if self._wait(deadline) is None:  # the late reply to the previous request
                 return missed()
-            if self._write(held) is None:
-                return missed()
-            self._in_flight += 1
-        got = self._wait(lambda m: m.get("t") == protocol.ACTION and m.get("i") == step, deadline)
+            self._hand_over(step, held)
+        else:
+            start_at_write = self._out
+        got = self._wait(deadline)
         if got is None:
             return missed()
         msg, t = got
+        if held is None and start_at_write is not None and start_at_write.written is not None:
+            start = start_at_write.written
+        elapsed = max(0.0, t - start)
         if not isinstance(msg.get("a"), list):
-            return None, t - start
-        return msg["a"], t - start
+            return None, elapsed
+        return msg["a"], elapsed
 
     def act(self, step: int, obs: dict, hard_limit_s: float) -> tuple[list | None, float]:
         """One blocking request: send_act + collect."""
@@ -203,18 +281,16 @@ class BotProcess:
         if self._closed:
             return
         self._closed = True
-        # Only say bye if the bot is idle (reading stdin); otherwise the write could block.
-        if self._proc.poll() is None and self._in_flight == 0 and not self._failed:
-            try:
-                self._proc.stdin.write(protocol.encode({"t": protocol.BYE}))
-                self._proc.stdin.flush()
-            except (OSError, ValueError):
-                pass
+        # Only say bye if the bot is idle; the writer thread does the writing either way.
+        if self._proc.poll() is None and self._out is None and not self._failed:
+            self._wq.put((None, protocol.encode({"t": protocol.BYE})))
             try:
                 self._proc.wait(timeout=1.0)
             except subprocess.TimeoutExpired:
                 pass
-        self._kill()
+        self._kill()  # a writer blocked on a full pipe now fails and exits
+        self._wq.put(None)
+        self._writer.join(timeout=2)
         for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
             try:
                 if stream:

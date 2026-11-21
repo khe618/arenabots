@@ -177,3 +177,16 @@ def test_encoding_the_observation_is_not_charged(tmp_path, monkeypatch):
                     log_dir=None)
     assert out.forfeits == (False, False)
     assert max(out.bot_time_s) < 0.1, out.bot_time_s  # 20 steps x 10 ms encode = 0.2 s each
+
+
+@pytest.mark.parametrize("bad", ["presend", "spoof", "deaf", "flood"])
+def test_adversarial_bots_gain_nothing_and_forfeit(bad):
+    """Bots that write to the protocol stdout themselves (replies sent ahead, spoofed or
+    flooded lines, never reading stdin) forfeit within a bounded time, never with a negative
+    charge, and the opponent wins."""
+    env = make_env(steps=200, step_hard_limit_s=0.05, match_budget_s=0.3)
+    t0 = time.perf_counter()
+    out = run_match(env, (BOTS / bad, BOTS / "good"), 1, replay_path=None, log_dir=None)
+    assert time.perf_counter() - t0 < 10.0
+    assert out.forfeits == (True, False) and out.result.winner == 1
+    assert 0.0 <= out.bot_time_s[0] <= env.config.match_budget_s + env.config.step_hard_limit_s

@@ -167,3 +167,87 @@ def test_collect_without_send_is_safe():
     with BotProcess(BOTS / "good", None) as bot:
         assert bot.start_and_reset(INFO, 5.0)
         assert bot.collect(3, 0.05) == (None, 0.0)
+
+
+# --- adversarial bots: they reach the host's protocol stdout directly -------------------------
+
+BIG_OBS = {"big": "x" * 200_000}  # far bigger than a pipe buffer
+
+
+def test_reply_sent_ahead_of_its_request_is_discarded():
+    """presend answers step 0 and also pre-sends step 1's reply before step 1 is asked. That
+    reply predates the request, so it is dropped: step 1 times out (charged its limit) rather
+    than being charged a negative time."""
+    from arenabots import protocol
+
+    with BotProcess(BOTS / "presend", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        action, elapsed = bot.act(0, {}, 1.0)
+        assert action == [1.0] and 0.0 <= elapsed < 1.0
+        time.sleep(0.1)  # step 1's pre-sent reply is long queued by now
+        bot.send_act(1, protocol.encode_act(1, {}))
+        assert bot.collect(1, 0.05) == (None, 0.05)
+        assert bot.act(2, {}, 0.05) == (None, 0.05)
+
+
+def test_spoofed_replies_get_the_bot_killed_and_never_block_the_referee():
+    bot = BotProcess(BOTS / "spoof", None)
+    pid = bot._proc.pid
+    assert bot.start_and_reset(INFO, 5.0)
+    t0 = time.perf_counter()
+    for i in range(30):
+        action, elapsed = bot.act(i, BIG_OBS, 0.05)
+        assert action is None and 0.0 <= elapsed <= 0.05
+    assert time.perf_counter() - t0 < 30 * 0.05 + 1.0
+    assert not bot.alive
+    bot.close()
+    assert not pid_exists(pid)
+
+
+def test_bot_that_stops_reading_stdin_never_blocks_the_referee():
+    """deaf answers each step on a timer from a thread without reading its requests. Once a
+    big request sits unread in the pipe only the writer thread is stuck: the next request cannot
+    be delivered, so that step is missed and charged its full limit; the timer replies then
+    outnumber the requests delivered and the bot is killed. close() still reaps it promptly."""
+    bot = BotProcess(BOTS / "deaf", None)
+    pid = bot._proc.pid
+    assert bot.start_and_reset(INFO, 5.0)
+    t0 = time.perf_counter()
+    results = [bot.act(i, BIG_OBS, 0.05) for i in range(30)]
+    assert time.perf_counter() - t0 < 30 * 0.05 + 1.0
+    assert all(0.0 <= e <= 0.05 for _, e in results)
+    assert (None, 0.05) in results  # the undeliverable request: missed, charged its limit
+    assert not bot.alive
+    t1 = time.perf_counter()
+    bot.close()
+    assert time.perf_counter() - t1 < 2.5
+    assert not pid_exists(pid)
+
+
+def test_flooding_bot_is_killed():
+    bot = BotProcess(BOTS / "flood", None)
+    pid = bot._proc.pid
+    t0 = time.perf_counter()
+    bot.start_and_reset(INFO, 2.0)
+    bot.act(0, {}, 0.05)
+    assert not bot.alive
+    assert time.perf_counter() - t0 < 1.0
+    bot.close()
+    assert not pid_exists(pid)
+
+
+def test_wait_stops_at_the_first_message_after_the_deadline():
+    """The reply queue is in arrival order: a message stamped after the deadline ends the wait
+    at once (however many follow it) and is kept for the next wait."""
+    from arenabots import protocol
+
+    with BotProcess(BOTS / "good", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        bot.send_act(0, protocol.encode_act(0, {}))
+        time.sleep(0.2)  # the real reply is queued
+        start = bot._req[1]
+        bot._req = (0, start - 10.0, None)  # pretend the request went out 10 s ago
+        t0 = time.perf_counter()
+        assert bot.collect(0, 0.05) == (None, 0.05)  # its reply came after that deadline
+        assert time.perf_counter() - t0 < 0.01
+        assert bot._peek is not None and bot._peek[0]["i"] == 0  # kept, not dropped

@@ -19,4 +19,5 @@ Arenabots: players submit Python controllers that fight in physics environments.
 - No environment names (e.g. the Tanks env) anywhere in `packages/arenabots/`; `test_no_env_leak.py` enforces it.
 - SDK runtime deps: numpy only.
 - Low-memory machine: run one server at a time.
+- Both bots of a match think concurrently; fair time charging assumes >= 3 cores per match (2 bots + referee). Size the phase-2 sandbox accordingly.
 - Shell is Git Bash under Claude Code; PowerShell otherwise.
