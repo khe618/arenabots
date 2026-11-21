@@ -105,4 +105,18 @@ def test_turret_has_inertia():
     late = data.qvel[jv]
     assert late > 0
     assert early < 0.5 * late
-    assert 2.0 < late < 3.0  # full turn rate ~2.5 rad/s
+    assert 0.8 * params.TURRET_MAX_RATE < late < 1.1 * params.TURRET_MAX_RATE
+
+
+def test_turret_outturns_the_chassis():
+    """The turret is the natural aiming tool: it turns faster than the chassis can spin."""
+    model, data = make()
+    jv = model.joint("tank0_turret").dofadr[0]
+    drive(model, data, _ctrl(model, turret=1), 0.5)
+    turret = data.qvel[jv]
+    model, data = make()
+    fv = model.joint("tank0_free").dofadr[0]
+    drive(model, data, _ctrl(model, 1, -1), 0.5)
+    spin = abs(data.qvel[fv + 5])
+    assert turret > 1.1 * spin
+    assert 6.0 < turret < 8.0

@@ -71,7 +71,9 @@ TURRET_HEIGHT = 0.08
 TURRET_MASS = 1.0
 TURRET_YAW_INERTIA = 0.02  # kg m^2 about the yaw axis
 TURRET_DAMPING = 0.2  # N m s / rad; time constant = inertia / damping = 0.1 s
-TURRET_TORQUE = 0.5  # N m at ctrl = +-1; full rate = torque / damping = 2.5 rad/s
+# Task 7: 0.5 -> 1.4 N m (2.5 -> 7 rad/s) so the turret out-turns a chassis spinning
+# in place (~6.2 rad/s) and is the natural aiming tool, while driving stays free.
+TURRET_TORQUE = 1.4  # N m at ctrl = +-1; full rate = torque / damping = 7 rad/s
 BARREL_LENGTH = 0.3
 BARREL_RADIUS = 0.02
 
@@ -93,14 +95,19 @@ HEAT_PER_SHOT = 25.0
 HEAT_MAX = 100.0  # a shot is allowed only if heat + HEAT_PER_SHOT <= HEAT_MAX
 HEAT_COOL_PER_S = 20.0
 COOLDOWN_S = 0.4  # min time between two shots of one tank
-MUZZLE_SPEED = 10.0  # m/s along the barrel, plus the tank's own velocity
-MUZZLE_PITCH = 0.02  # rad above the barrel axis
+MUZZLE_SPEED = 14.0  # m/s along the barrel, plus the tank's own velocity
+MUZZLE_PITCH = 0.01  # rad above the barrel axis
 # Projectiles feel this fraction of gravity (the rest is cancelled with body
-# gravcomp). At full gravity a 10 m/s shot fired near-flat from 0.22 m drops
-# to the floor within ~2-3 m. With 0.25 and the pitch above, a shot hits a
-# tank square-on from ~1.5 m to ~5 m (measured); a steeper pitch (0.04) reaches
-# 6 m but glances off the turret top at 2-3 m and barely shoves. Task 7 tunes.
-PROJECTILE_GRAVITY_SCALE = 0.25
+# gravcomp). Task 7: 10 m/s / pitch 0.02 / gravity 0.25 reached only ~5 m while
+# spawns are ~9 m apart; at 14 m/s / 0.01 / 0.1 a shot at a tank at rest lands
+# from 1 m to 10 m (measured; the arena diagonal is 11.3 m) and flies 0.4-0.7 s
+# across the arena, so leading a moving target matters.
+PROJECTILE_GRAVITY_SCALE = 0.1
+# Task 7: the physical contact of a 0.1 kg projectile moves an 8 kg tank ~2 cm,
+# invisible in a replay. A hit also adds this horizontal velocity change to the
+# target's chassis along the shot's heading: ~25-30 cm shove head-on (it rolls
+# back), ~10 cm side-on (it slides), with recoil kept physical (~3 cm).
+HIT_SHOVE_SPEED = 1.2  # m/s
 HIT_PARK_DELAY_S = 0.05  # a projectile that hit stays in the physics this long (the shove)
 SELF_HIT_GRACE_S = 0.1  # contacts with the shooter's own tank are ignored this long
 PROJECTILE_MAX_AGE_S = 3.0  # safety: a projectile still flying after this is parked

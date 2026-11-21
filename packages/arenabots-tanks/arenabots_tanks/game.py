@@ -10,7 +10,9 @@ Design notes
   (ignored by the contact scan) and stays in the physics for HIT_PARK_DELAY_S
   (counted in substeps, across control steps) before it is parked, so the
   contact resolves fully: that push is the shove, the same wherever in a
-  control step the hit lands.
+  control step the hit lands. On top of that contact push, the hit adds
+  HIT_SHOVE_SPEED of horizontal velocity to the target's chassis along the
+  shot's horizontal heading (a light projectile alone barely moves a tank).
   A projectile touching anything else (floor, wall, block, its own tank after
   SELF_HIT_GRACE_S) is parked at once and reported as a "miss".
 - A projectile touching the enemy tank and something else in the same substep
@@ -116,6 +118,7 @@ class TanksMatch:
         self._p_state = [_PARKED] * (2 * _N)
         self._p_fired = [0] * (2 * _N)  # substep index at firing
         self._p_spent = [0] * (2 * _N)  # substep index of the hit
+        self._p_dir = [(0.0, 0.0)] * (2 * _N)  # horizontal unit direction of the shot
         self._hit_park_substeps = max(1, round(P.HIT_PARK_DELAY_S / P.TIMESTEP))
 
         mujoco.mj_forward(m, self.data)
@@ -236,6 +239,8 @@ class TanksMatch:
         d.qvel[fv:fv + 3] -= P.PROJECTILE_MASS * shot_v / self._tank_mass[s]
         self._p_state[p] = _FLYING
         self._p_fired[p] = self._substep
+        h = math.hypot(direction[0], direction[1])
+        self._p_dir[p] = (float(direction[0]) / h, float(direction[1]) / h) if h > 1e-9 else (0.0, 0.0)
         self.heat[s] += P.HEAT_PER_SHOT
         self._last_shot[s] = self.time_s
         self.stats[s]["shots"] += 1
@@ -331,6 +336,12 @@ class TanksMatch:
         st = self.stats[shooter]
         st["hits"] += 1
         st["damage_dealt"] += P.DAMAGE
+        # the shove (see the module notes): along the barrel's heading at firing, not the
+        # projectile's velocity now, which the contact has already deflected
+        ux, uy = self._p_dir[p]
+        fv = self._free_v[target]
+        self.data.qvel[fv] += P.HIT_SHOVE_SPEED * ux
+        self.data.qvel[fv + 1] += P.HIT_SHOVE_SPEED * uy
         q = self._p_q[p]
         x, y = (round(float(c), 3) for c in self.data.qpos[q:q + 2])
         self._events.append({"k": "hit", "s": shooter, "tgt": target, "dmg": P.DAMAGE, "x": x, "y": y})

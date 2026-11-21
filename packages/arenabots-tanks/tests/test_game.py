@@ -296,3 +296,36 @@ def test_health_clamped_at_zero():
     assert m.health[1] == 0.0
     assert m.frame()["tanks"][1]["hp"] == 0.0
     assert m.result().stats["health"][1] == 0.0
+
+
+# --- Task 7 balance ----------------------------------------------------------------
+def diagonal_duel(dist):
+    """Two tanks `dist` apart on the arena diagonal, facing each other, at rest."""
+    m = TanksMatch(seed=0, layout=OPEN)
+    c = dist / 2 / math.sqrt(2)
+    m.place(0, -c, -c, math.pi / 4)
+    m.place(1, c, c, -3 * math.pi / 4)
+    return m
+
+
+@pytest.mark.parametrize("dist", [1.0, 2.0, 4.0, 6.0, 8.0, 9.5])
+def test_shots_reach_across_the_arena(dist):
+    """Range ~ arena scale: spawns are ~9 m apart, so a flat shot must land at any range
+    from point blank to most of the 11.3 m diagonal."""
+    m = diagonal_duel(dist)
+    m.step([FIRE, NOOP])
+    run(m, [NOOP, NOOP], 30)
+    assert m.stats[0]["hits"] == 1
+
+
+def test_hit_shove_is_visible():
+    """A hit visibly shoves the target (10-50 cm), far more than the shooter's recoil."""
+    m = duel()
+    before = [chassis_xy(m, 0), chassis_xy(m, 1)]
+    m.step([FIRE, NOOP])
+    run(m, [NOOP, NOOP], 30)
+    shove = (chassis_xy(m, 1) - before[1])[0]
+    recoil = -(chassis_xy(m, 0) - before[0])[0]
+    assert 0.1 <= shove <= 0.5
+    assert 0.005 <= recoil <= 0.1
+    assert shove > 3 * recoil
