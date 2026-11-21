@@ -3,6 +3,8 @@
 Each 20-match series runs real bot subprocesses (~1-2 s per match), so the series are
 module-scoped fixtures shared by the tests and marked slow (they still run by default).
 """
+import importlib.util
+
 import pytest
 
 from arenabots.referee import run_series
@@ -62,22 +64,22 @@ def test_heuristic_beats_random(vs_random):
 
 @pytest.mark.slow
 def test_house_bots_fit_budget(vs_random, mirror):
-    """Half the per-match budget. bot_time_s is wall-clock per request, so it is mostly the
-    referee <-> bot pipe round trip (~0.1-0.5 ms per step on the dev laptop depending on load),
-    not the bot: the mean over a series must sit under half the budget, and no single match
-    may come near the forfeit line. The bots' own compute is checked in-process below."""
-    outs = vs_random + mirror
-    for o in outs:
+    """Every match, each house bot uses at most half the per-match budget and never times out.
+    bot_time_s runs from a request being written to its reply arriving, so it is the bot's
+    own latency (pipe round trip + host + compute), the same for both sides."""
+    for o in vs_random + mirror:
         assert o.timeouts == (0, 0), (o.seed, o.timeouts)
-        assert max(o.bot_time_s) <= 0.75 * ENV.config.match_budget_s, (o.seed, o.bot_time_s)
-    for series in (vs_random, mirror):
-        for i in (0, 1):
-            mean = sum(o.bot_time_s[i] for o in series) / len(series)
-            assert mean <= HOUSE_BUDGET_S, (i, mean)
+        assert max(o.bot_time_s) <= HOUSE_BUDGET_S, (o.seed, o.bot_time_s)
+
+
+@pytest.mark.slow
+def test_identical_bots_are_charged_alike(mirror):
+    """The mirror series pits a bot against itself: neither side may be charged more."""
+    means = [sum(o.bot_time_s[i] for o in mirror) / len(mirror) for i in (0, 1)]
+    assert abs(means[0] - means[1]) <= 0.05, means
 
 
 def _load_agent(name, side):
-    import importlib.util
     spec = importlib.util.spec_from_file_location(f"house_{name}_{side}",
                                                   ENV.house_bots[name] / "agent.py")
     mod = importlib.util.module_from_spec(spec)
@@ -113,3 +115,23 @@ def test_heuristic_mirror_is_decisive(mirror):
     decisive = [o for o in mirror if o.result.reason == "ko" or _health_diff(o) >= 20]
     assert len(decisive) >= 0.6 * len(mirror), [
         (o.seed, o.result.reason, o.result.stats.get("health")) for o in mirror]
+
+
+def test_heuristic_constants_match_params():
+    """The heuristic bot cannot import the env, so it copies some constants: keep them in sync."""
+    import math
+    from arenabots_tanks import params as P
+    from arenabots_tanks.arena import generate_layout
+
+    spec = importlib.util.spec_from_file_location("house_heuristic_consts",
+                                                  ENV.house_bots["heuristic"] / "agent.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.DT == pytest.approx(1.0 / P.CONTROL_HZ)
+    assert mod.MUZZLE_SPEED == pytest.approx(P.MUZZLE_SPEED)
+    assert mod.TURRET_MAX_RATE == pytest.approx(P.TURRET_MAX_RATE)
+    assert mod.LIDAR_RAYS == P.LIDAR_RAYS
+    assert mod.SENSOR_DELAY_S == pytest.approx(P.SENSOR_DELAY_STEPS / P.CONTROL_HZ)
+    for seed in (0, 1, 2):
+        (ax, ay, _), (bx, by, _) = generate_layout(seed).spawns
+        assert mod.SPAWN_GAP == pytest.approx(math.dist((ax, ay), (bx, by)), abs=0.01)

@@ -131,3 +131,39 @@ def test_unwritable_log_path_raises(tmp_path):
 
     with pytest.raises(OSError):
         BotProcess(BOTS / "good", tmp_path / "missing_dir" / "bot.log")
+
+
+def test_reply_is_judged_by_arrival_not_by_when_it_is_collected():
+    """A reply that arrived inside the limit counts even if the referee collects it late (it
+    may be busy collecting the other bot), and the charge is the bot's latency, not the wait."""
+    from arenabots import protocol
+
+    with BotProcess(BOTS / "good", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        bot.send_act(0, protocol.encode_act(0, {"x": 1}))
+        time.sleep(0.2)
+        action, elapsed = bot.collect(0, 0.05)
+        assert action == [0.5]
+        assert elapsed < 0.05
+
+
+def test_held_back_request_is_sent_after_the_late_reply():
+    """send_act never writes while a reply is outstanding; collect sends it once the late
+    reply is in, all within the step's limit, and the charge starts at send_act."""
+    from arenabots import protocol
+
+    with BotProcess(BOTS / "slow", None) as bot:  # sleeps 0.2 s per act
+        assert bot.start_and_reset(INFO, 5.0)
+        bot.send_act(0, protocol.encode_act(0, {"step": 0}))
+        assert bot.collect(0, 0.05) == (None, 0.05)  # timed out: charged the limit
+        bot.send_act(1, protocol.encode_act(1, {"step": 1}))
+        assert bot._in_flight == 1  # still the step-0 request: step 1 was held back
+        action, elapsed = bot.collect(1, 2.0)
+        assert action == [1.0]
+        assert 0.25 <= elapsed < 1.0  # rest of the late reply + its own 0.2 s
+
+
+def test_collect_without_send_is_safe():
+    with BotProcess(BOTS / "good", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        assert bot.collect(3, 0.05) == (None, 0.0)

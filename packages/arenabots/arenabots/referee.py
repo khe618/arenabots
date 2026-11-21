@@ -6,6 +6,7 @@ import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from . import protocol
 from .bot_proc import BotProcess
 from .contract import MatchResult
 from .replay import write_replay
@@ -77,9 +78,21 @@ def run_match(env, bot_dirs, seed: int, *, replay_path: Path | None, log_dir: Pa
             t0 = time.perf_counter()
             obs = [match.observe(0), match.observe(1)]
             sim += time.perf_counter() - t0
+            # Both sides alike: encode both requests (off the clock), send both, then collect
+            # both replies before doing any other work. Each bot is charged from its request
+            # being written to its reply arriving (stamped by its reader thread). Which side goes
+            # first alternates by step so the residual cost of going second (a reader thread
+            # waiting for the GIL to stamp its reply) is shared evenly.
+            order = (0, 1) if step % 2 == 0 else (1, 0)
+            lines = [protocol.encode_act(step, obs[side]) for side in (0, 1)]
+            for side in order:
+                bots[side].send_act(step, lines[side])
+            replies = [None, None]
+            for side in order:
+                replies[side] = bots[side].collect(step, cfg.step_hard_limit_s)
             actions = []
             for side in (0, 1):
-                raw, elapsed = bots[side].act(step, obs[side], cfg.step_hard_limit_s)
+                raw, elapsed = replies[side]
                 total[side] += elapsed
                 timed_out = elapsed >= cfg.step_hard_limit_s
                 if timed_out:

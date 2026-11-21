@@ -130,3 +130,50 @@ def test_resolve_house_and_path_and_error(tmp_path):
         resolve(str(tmp_path), env)
     with pytest.raises(ValueError, match="does_not_exist"):
         resolve(str(tmp_path / "does_not_exist"), env)
+
+
+def _sleep_bot(tmp_path, name, secs):
+    d = tmp_path / name
+    d.mkdir()
+    (d / "agent.py").write_text(
+        "import time\n"
+        "class Agent:\n"
+        "    def reset(self, info): pass\n"
+        f"    def act(self, obs):\n        time.sleep({secs})\n        return [1.0]\n"
+    )
+    return d
+
+
+def test_both_bots_think_at_once_and_each_is_charged_its_own_time(tmp_path):
+    """Requests go to both bots before either reply is awaited: two 50 ms bots take ~50 ms a
+    step, not ~100 ms, and the quick bot is not charged for the slow one's thinking."""
+    env = make_env(steps=20)
+    slow, quick = _sleep_bot(tmp_path, "slow50", 0.05), const_bot(tmp_path, 1, "quick")
+    t0 = time.perf_counter()
+    out = run_match(env, (slow, _sleep_bot(tmp_path, "slow50b", 0.05)), 1, replay_path=None,
+                    log_dir=None)
+    wall = time.perf_counter() - t0
+    assert out.forfeits == (False, False)
+    assert all(0.9 <= t < 1.6 for t in out.bot_time_s), out.bot_time_s
+    assert wall < 0.75 * sum(out.bot_time_s), (wall, out.bot_time_s)
+    for order in ((slow, quick), (quick, slow)):
+        out = run_match(env, order, 1, replay_path=None, log_dir=None)
+        i_quick = order.index(quick)
+        assert out.bot_time_s[i_quick] < 0.1, out.bot_time_s
+        assert out.bot_time_s[1 - i_quick] >= 0.9, out.bot_time_s
+
+
+def test_encoding_the_observation_is_not_charged(tmp_path, monkeypatch):
+    from arenabots import protocol, referee
+
+    real = protocol.encode_act
+
+    def slow_encode(step, obs):
+        time.sleep(0.01)
+        return real(step, obs)
+
+    monkeypatch.setattr(referee.protocol, "encode_act", slow_encode)
+    out = run_match(make_env(steps=20), (BOTS / "good", BOTS / "good"), 1, replay_path=None,
+                    log_dir=None)
+    assert out.forfeits == (False, False)
+    assert max(out.bot_time_s) < 0.1, out.bot_time_s  # 20 steps x 10 ms encode = 0.2 s each

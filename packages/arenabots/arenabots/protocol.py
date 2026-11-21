@@ -27,6 +27,11 @@ def encode(msg: dict) -> str:
     return json.dumps(msg, separators=(",", ":"), default=_default) + "\n"
 
 
+def encode_act(step: int, obs) -> str:
+    """The act request for `step` (encode it before the bot's clock starts)."""
+    return encode({"t": ACT, "i": step, "obs": obs})
+
+
 def decode(line: str) -> dict | None:
     """Parse one line; None if it is not a JSON object."""
     try:
