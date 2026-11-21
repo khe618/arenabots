@@ -32,3 +32,28 @@ test("summary rows read per-side stats when present", () => {
   assert.ok(rows.some((r) => r[0] === "Accuracy" && r[1] === "60%" && r[2] === "25%"));
   assert.deepEqual(summary({ winner: null, reason: "double_forfeit", stats: {} }), []);
 });
+
+import { tupleIds, projEntry, isSeek } from "../packages/arenabots-tanks/arenabots_tanks/viewer/scene.js";
+import { lerpFrame } from "../packages/arenabots/arenabots/viewer/timeline.js";
+
+test("projEntry reads [side, slot, x, y, z] and old [side, x, y, z] replays", () => {
+  assert.deepEqual(projEntry([1, 4, 0.5, -0.5, 0.2]), { side: 1, slot: 4, x: 0.5, y: -0.5, z: 0.2 });
+  assert.deepEqual(projEntry([0, 0.5, -0.5, 0.2]), { side: 0, slot: null, x: 0.5, y: -0.5, z: 0.2 });
+});
+
+test("scene tupleIds keep slot-id shells apart and still interpolate old 4-tuples", () => {
+  const o = { tupleIds };
+  const a = { proj: [[0, 0, 1, 1, 0.2]] };
+  assert.deepEqual(lerpFrame(a, { proj: [[0, 2, 3, 3, 0.2]] }, 0.5, [], o).proj, a.proj);
+  assert.deepEqual(lerpFrame(a, { proj: [[0, 0, 3, 3, 0.2]] }, 0.5, [], o).proj, [[0, 0, 2, 2, 0.2]]);
+  assert.deepEqual(lerpFrame({ proj: [[1, 1, 1, 0.2]] }, { proj: [[1, 3, 3, 0.2]] }, 0.5, [], o).proj, [[1, 2, 2, 0.2]]);
+});
+
+test("isSeek trusts the player's seeked flag over the size of the time step", () => {
+  assert.equal(isSeek(10, 11, { seeked: false }), false); // a 1 s hitch at 4x is still playback
+  assert.equal(isSeek(10, 10.02, { seeked: true }), true);
+  assert.equal(isSeek(null, 0, { seeked: false }), true); // first update
+  assert.equal(isSeek(10, 9, { seeked: false }), true); // time went backwards
+  assert.equal(isSeek(10, 11, undefined), true); // no flag: infer from a big step
+  assert.equal(isSeek(10, 10.1, undefined), false);
+});

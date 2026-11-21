@@ -3,8 +3,12 @@
 // Scene module contract (what the shared player expects from an environment's scene.js):
 //   export function createScene(THREE, root, header, meta) -> {
 //     update(frame, events), setFollow(side | null), setCones(bool), dispose(),
-//     colors: [css, css], view: { center: [x, y, z], radius }, focus() -> [x, y, z] | null }
+//     colors: [css, css], view: { center: [x, y, z], radius, bounds?: [[x, y, z], ...] },
+//     focus() -> [x, y, z] | null }
+//   update's optional third argument { seeked } says the player jumped (scrub, restart): the
+//   scene then resets effects instead of inferring a seek from the size of the time step.
 //   export const angleKeys          frame keys holding angles (interpolated the short way)
+//   export const tupleIds           per list key, how many leading tuple items identify an entry
 //   export function timelineMarks(frames) -> [{ t, side }]   moments to tick on the scrub bar
 //   export function summary(result) -> [[label, side0, side1], ...]   rows for the result card
 // root = { scene, camera, renderer, overlay, sidePanels: [el, el] }. This module never
@@ -14,6 +18,25 @@
 // that MuJoCo (x, y, z) maps to three.js (x, z, -y).
 
 export const angleKeys = ["yaw", "tur"];
+
+// proj entries are [side, slot, x, y, z] (schema tanks/2) or [side, x, y, z] (tanks/1 replays).
+export const tupleIds = { proj: (p) => (p.length >= 5 ? 2 : 1) };
+
+export function projEntry(p) {
+  return p.length >= 5
+    ? { side: p[0], slot: p[1], x: p[2], y: p[3], z: p[4] }
+    : { side: p[0], slot: null, x: p[1], y: p[2], z: p[3] };
+}
+
+const JUMP_S = 0.5; // without the player's seeked flag, a bigger step forward than this is a seek
+
+/** Whether an update starts afresh: first update, time went backwards, or a seek. */
+export function isSeek(lastT, t, opts) {
+  if (lastT === null || lastT === undefined) return true;
+  if (t < lastT - 1e-6) return true;
+  if (opts && typeof opts.seeked === "boolean") return opts.seeked;
+  return t - lastT > JUMP_S;
+}
 
 const DEFAULT_HALF_ANGLE = Math.PI / 6;
 const DEFAULT_RANGE = 12;
@@ -64,7 +87,6 @@ const PAL = {
 
 const EFFECT = { spark: 0.55, flash: 0.16, muzzle: 0.09, recoil: 0.16, hitFlash: 0.22, dmg: 0.95, puff: 0.5, ko: 1.1 };
 const TRAIL_S = 0.11; // tracer length in replay seconds
-const JUMP_S = 0.5; // a bigger step forward than this is a seek, not playback
 
 export function createScene(THREE, root, header, meta) {
   const h = header || {};
@@ -438,10 +460,14 @@ export function createScene(THREE, root, header, meta) {
     const used = new Set();
     const next = [];
     for (const p of list) {
-      const [side, x, y, z] = p;
+      const { side, slot, x, y, z } = projEntry(p);
       let best = -1, bd = 1.6;
       prev.forEach((q, k) => {
         if (used.has(k) || q.side !== side) return;
+        if (slot !== null) { // a slot id is the identity; proximity is only for old replays
+          if (q.slot === slot) { bd = 0; best = k; }
+          return;
+        }
         const d = Math.hypot(q.x - x, q.y - y, q.z - z);
         if (d < bd) { bd = d; best = k; }
       });
@@ -449,7 +475,7 @@ export function createScene(THREE, root, header, meta) {
       const last = hist[hist.length - 1];
       if (!last || last.t !== t) hist.push({ t, x, y, z });
       while (hist.length > 2 && hist[1].t < t - TRAIL_S) hist.shift();
-      next.push({ side, x, y, z, hist });
+      next.push({ side, slot, x, y, z, hist });
     }
     tracked = next;
     pool.forEach((slot, k) => {
@@ -487,11 +513,10 @@ export function createScene(THREE, root, header, meta) {
     b.el.classList.toggle("tk-dead", hp <= 0);
   }
 
-  function update(frame, events) {
+  function update(frame, events, opts) {
     if (!frame || !Array.isArray(frame.tanks)) return;
     const t = frame.t;
-    const back = lastT !== null && t < lastT - 1e-6;
-    const jumped = lastT === null || back || t - lastT > JUMP_S;
+    const jumped = isSeek(lastT, t, opts);
     const dt = jumped ? 0 : t - lastT;
     if (jumped) clearEffects();
 
@@ -569,7 +594,7 @@ export function createScene(THREE, root, header, meta) {
     setCones(on) { conesOn = !!on; cones.forEach((c, s) => { c.visible = conesOn && tanks[s].deadT === null; }); },
     dispose,
     colors: SIDE.map((s) => s.css),
-    view: { center: [0, 0, 0], radius: half * 1.25 },
+    view: { center: [0, 0, 0], radius: half * 1.25, bounds: arenaBounds(half + wallT + 0.08, wallH + 0.18) },
     focus() {
       if (follow === null) return null;
       const tk = tanks[follow];
@@ -577,6 +602,13 @@ export function createScene(THREE, root, header, meta) {
       return [v.x, v.y, v.z];
     },
   };
+}
+
+/** The arena's outer corners (incl. the corner posts) in three.js coordinates (y up). */
+function arenaBounds(e, top) {
+  const pts = [];
+  for (const x of [-e, e]) for (const z of [-e, e]) for (const y of [0, top]) pts.push([x, y, z]);
+  return pts;
 }
 
 function makeDotTexture(THREE) {

@@ -2,17 +2,31 @@
 // controls, names and result banner; the environment's scene module (loaded from ./scene.js
 // or ?scene=<url>) owns everything drawn in the world. Scene contract (documented in
 // full in the reference scene module), summarised here:
-//   createScene(THREE, root, header, meta) -> { update(frame, events), setFollow(side|null),
-//     setCones(bool), dispose(), colors?, view?: {center, radius}, focus?() -> [x,y,z]|null }
-//   optional module exports: angleKeys, timelineMarks(frames), summary(result)
+//   createScene(THREE, root, header, meta) -> { update(frame, events, {seeked}), setFollow(side|null),
+//     setCones(bool), dispose(), colors?, view?: {center, radius, bounds?: [[x,y,z], ...]},
+//     focus?() -> [x,y,z]|null }
+//   optional module exports: angleKeys, tupleIds, timelineMarks(frames), summary(result)
 //   root = { scene, camera, renderer, overlay (DOM layer over the canvas), sidePanels: [el, el] }
 import * as THREE from "three";
 import { sampleAt, lerpFrame, clockFromPlayback, eventsBetween } from "./timeline.js";
+import { fitDistance } from "./fit.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
-const REPLAY_URL = params.get("replay") || "replay";
-const SCENE_URL = params.get("scene") || "scene.js";
+// The scene module is always this server's scene.js. ?replay= may point elsewhere on the same
+// origin only (the phase-2 site), never at another host.
+const SCENE_URL = new URL("scene.js", location.href).href;
+const REPLAY_URL = sameOrigin(params.get("replay")) || new URL("replay", location.href).href;
+
+function sameOrigin(u) {
+  if (!u) return null;
+  try {
+    const url = new URL(u, location.href);
+    return url.origin === location.origin ? url.href : null;
+  } catch {
+    return null;
+  }
+}
 
 const REASONS = {
   ko: "by knockout", time: "on time", forfeit: "by forfeit",
@@ -31,10 +45,11 @@ function fmt(t) {
   return `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 }
 
-function shortName(n) {
+/** Display-only name: "house:heuristic" -> "heuristic", "bots/my_bot/" -> "my_bot". */
+function displayName(n) {
   const s = String(n ?? "");
-  const tail = s.includes(":") ? s.slice(s.lastIndexOf(":") + 1) : s.split(/[\\/]/).filter(Boolean).pop() || s;
-  return tail;
+  if (s.startsWith("house:") && s.length > 6) return s.slice(6);
+  return s.split(/[\\/]/).filter(Boolean).pop() || s;
 }
 
 async function main() {
@@ -48,7 +63,7 @@ async function main() {
 
   let mod = null;
   try {
-    mod = await import(new URL(SCENE_URL, location.href).href);
+    mod = await import(SCENE_URL);
   } catch (e) {
     console.warn("scene module failed to load", e);
   }
@@ -70,11 +85,11 @@ async function main() {
   const panels = [...document.querySelectorAll(".hud .side")];
   const slots = panels.map((p) => p.querySelector(".slot"));
   panels.forEach((p, s) => {
-    p.querySelector(".name").textContent = names[s] ?? "";
+    p.querySelector(".name").textContent = displayName(names[s]);
     p.querySelector(".name").title = names[s] ?? "";
   });
   const followBtns = [...$("follow").querySelectorAll("button")];
-  followBtns.slice(1).forEach((b, s) => { b.textContent = shortName(names[s]); b.title = `Follow ${names[s]}`; });
+  followBtns.slice(1).forEach((b, s) => { b.textContent = displayName(names[s]); b.title = `Follow ${names[s]}`; });
   const steps = meta.config && meta.config.steps, hz = meta.config && meta.config.control_hz;
   const duration = frames.length ? frames[frames.length - 1].t : 0;
   const matchLen = steps && hz ? steps / hz : duration;
@@ -96,6 +111,7 @@ async function main() {
     status("");
   }
   const angleKeys = (mod && mod.angleKeys) || [];
+  const lerpOpts = { tupleIds: (mod && mod.tupleIds) || {} };
 
   // timeline marks
   const marks = $("marks");
@@ -118,11 +134,19 @@ async function main() {
   function fit() {
     const aspect = camera.aspect;
     const portrait = aspect < 0.85;
-    orbit.theta = portrait ? -Math.PI / 4 : Math.PI / 4;
+    // Landscape: a broadcast angle that may crop the nearest corner. Portrait: square-on and
+    // fitted exactly so the whole arena is on screen.
+    orbit.theta = portrait ? 0 : Math.PI / 4;
     orbit.phi = portrait ? 0.62 : 0.88;
     const vfov = THREE.MathUtils.degToRad(camera.fov);
     const hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
-    const r = (view.radius / Math.sin(Math.min(vfov, hfov) / 2)) * (portrait ? 0.78 : 0.72);
+    let r = (view.radius / Math.sin(Math.min(vfov, hfov) / 2)) * 0.72;
+    if (portrait) {
+      r = Array.isArray(view.bounds) && view.bounds.length
+        ? fitDistance({ points: view.bounds, center: view.center, theta: orbit.theta, phi: orbit.phi,
+          fovDeg: camera.fov, aspect, margin: 0.94 })
+        : view.radius / Math.sin(Math.min(vfov, hfov) / 2);
+    }
     goal.radius = r;
     if (!userMoved) orbit.radius = r;
   }
@@ -238,7 +262,7 @@ async function main() {
     const card = banner.querySelector(".card");
     if (w === 0 || w === 1) {
       card.style.setProperty("--win", colors[w]);
-      $("b-head").textContent = `${names[w]} wins`;
+      $("b-head").textContent = `${displayName(names[w])} wins`;
     } else {
       card.style.removeProperty("--win");
       $("b-head").textContent = "Draw";
@@ -251,7 +275,7 @@ async function main() {
     table.replaceChildren();
     if (rows.length) {
       const head = table.createTHead().insertRow();
-      for (const [txt, cls] of [[shortName(names[0]), "v0"], ["", ""], [shortName(names[1]), "v1"]]) {
+      for (const [txt, cls] of [[displayName(names[0]), "v0"], ["", ""], [displayName(names[1]), "v1"]]) {
         const th = document.createElement("th");
         th.textContent = txt;
         if (cls) th.className = cls;
@@ -288,8 +312,8 @@ async function main() {
     placeCamera(dtReal);
     if (world && frames.length) {
       const { i, alpha } = sampleAt(frames, t);
-      const frame = lerpFrame(frames[i], frames[i + 1], alpha, angleKeys);
-      world.update(frame, events);
+      const frame = lerpFrame(frames[i], frames[i + 1], alpha, angleKeys, lerpOpts);
+      world.update(frame, events, { seeked });
     }
     seeked = false;
     renderer.render(scene3, camera);

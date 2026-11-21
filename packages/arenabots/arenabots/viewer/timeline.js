@@ -37,25 +37,36 @@ function lerpAngle(a, b, alpha) {
   return r;
 }
 
-function lerpValue(a, b, alpha, angles, isAngle) {
+function idLength(spec, tuple) {
+  if (typeof spec === "function") return spec(tuple);
+  return typeof spec === "number" ? spec : 1;
+}
+
+function lerpValue(a, b, alpha, ctx, isAngle, idSpec) {
   if (typeof a === "number" && typeof b === "number") {
     return isAngle ? lerpAngle(a, b, alpha) : a + (b - a) * alpha;
   }
   if (Array.isArray(a)) {
-    // Arrays are lists of things that come and go (projectiles, events): interpolate only
-    // when both frames have the same shape. In a list of tuples, a tuple's first item is its
-    // tag (e.g. an owner id): if any tag differs the entries are not the same things, so keep a.
+    // Arrays are lists of things that come and go (projectiles, ...): interpolate only when
+    // both frames have the same shape. In a list of tuples, each tuple's leading items are its
+    // identity (by default the first item; `tupleIds` can say more): if any identity differs,
+    // the entries are not the same things, so keep a.
     if (!Array.isArray(b) || b.length !== a.length) return structuredCopy(a);
     for (let k = 0; k < a.length; k++) {
-      if (Array.isArray(a[k]) && (!Array.isArray(b[k]) || a[k][0] !== b[k][0])) return structuredCopy(a);
+      if (!Array.isArray(a[k])) continue;
+      if (!Array.isArray(b[k]) || b[k].length !== a[k].length) return structuredCopy(a);
+      const n = idLength(idSpec, a[k]);
+      for (let j = 0; j < n; j++) if (a[k][j] !== b[k][j]) return structuredCopy(a);
     }
-    return a.map((v, k) => lerpValue(v, b[k], alpha, angles, false));
+    return a.map((v, k) => lerpValue(v, b[k], alpha, ctx, false, undefined));
   }
   if (a !== null && typeof a === "object") {
     if (b === null || typeof b !== "object" || Array.isArray(b)) return structuredCopy(a);
     const out = {};
     for (const k of Object.keys(a)) {
-      out[k] = k in b ? lerpValue(a[k], b[k], alpha, angles, angles.has(k)) : structuredCopy(a[k]);
+      out[k] = k in b && k !== "ev"
+        ? lerpValue(a[k], b[k], alpha, ctx, ctx.angles.has(k), ctx.tupleIds[k])
+        : structuredCopy(a[k]);
     }
     return out;
   }
@@ -75,11 +86,14 @@ function structuredCopy(v) {
 /**
  * A new frame `alpha` of the way from `a` to `b`. Numbers interpolate linearly; keys named in
  * `angleKeys` (radians) interpolate the short way round; anything else is taken from `a`.
- * Arrays whose lengths differ (something appeared or vanished) are taken from `a`.
+ * Arrays whose lengths differ (something appeared or vanished) are taken from `a`, and so are
+ * `ev` (events belong to their frame). `opts.tupleIds` maps a key holding a list of tuples to
+ * how many leading items identify a tuple (a number, or a function of the tuple; default 1).
  */
-export function lerpFrame(a, b, alpha, angleKeys = []) {
+export function lerpFrame(a, b, alpha, angleKeys = [], opts = {}) {
   if (!b || alpha <= 0) return structuredCopy(a);
-  return lerpValue(a, b, alpha, new Set(angleKeys), false);
+  const ctx = { angles: new Set(angleKeys), tupleIds: opts.tupleIds || {} };
+  return lerpValue(a, b, alpha, ctx, false, undefined);
 }
 
 /** The playback time after one display tick. Holds while paused; clamps to [0, duration]. */

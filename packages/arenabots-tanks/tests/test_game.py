@@ -164,7 +164,11 @@ def test_projectile_pool_exhaustion_is_safe():
         m._last_shot[0] = -1e9
         m.step([FIRE, NOOP])
     assert m.stats[0]["shots"] == P.PROJECTILES_PER_TANK
-    assert len(m.frame()["proj"]) == P.PROJECTILES_PER_TANK
+    proj = m.frame()["proj"]
+    assert len(proj) == P.PROJECTILES_PER_TANK
+    # [side, slot, x, y, z]: a stable slot id lets the viewer tell shells apart
+    assert all(len(q) == 5 and q[0] == 0 for q in proj)
+    assert sorted(q[1] for q in proj) == list(range(P.PROJECTILES_PER_TANK))
 
 
 def test_clean_action_rejects_strings_and_huge_ints():

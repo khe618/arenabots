@@ -86,3 +86,21 @@ test("eventsBetween returns events of frames in (t0, t1]", () => {
 test("lerpFrame interpolates a plain numeric array even when its first item changes", () => {
   assert.deepEqual(lerpFrame({ pos: [1, 2] }, { pos: [3, 4] }, 0.5, []), { pos: [2, 3] });
 });
+
+test("lerpFrame copies ev from frame a, never blending event fields", () => {
+  const a = { t: 0, ev: [{ k: "hit", s: 0, x: 1 }] }, b = { t: 1, ev: [{ k: "hit", s: 1, x: 3 }] };
+  assert.deepEqual(lerpFrame(a, b, 0.5, []).ev, [{ k: "hit", s: 0, x: 1 }]);
+});
+
+test("lerpFrame tupleIds: entries interpolate only when their id prefix matches", () => {
+  const opts = { tupleIds: { proj: 2 } };
+  const a = { proj: [[0, 0, 1, 1, 1]] };
+  // same side, different slot: one shell landed and another was fired -> no glide
+  assert.deepEqual(lerpFrame(a, { proj: [[0, 1, 3, 3, 3]] }, 0.5, [], opts).proj, [[0, 0, 1, 1, 1]]);
+  assert.deepEqual(lerpFrame(a, { proj: [[0, 0, 3, 3, 3]] }, 0.5, [], opts).proj, [[0, 0, 2, 2, 2]]);
+});
+
+test("lerpFrame tupleIds may be a function of the tuple", () => {
+  const opts = { tupleIds: { proj: (p) => (p.length >= 5 ? 2 : 1) } };
+  assert.deepEqual(lerpFrame({ proj: [[0, 1, 1, 1]] }, { proj: [[0, 3, 3, 3]] }, 0.5, [], opts).proj, [[0, 2, 2, 2]]);
+});

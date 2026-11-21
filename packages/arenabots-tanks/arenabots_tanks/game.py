@@ -183,7 +183,8 @@ class TanksMatch:
         for p, st in enumerate(self._p_state):
             if st == _FLYING:
                 q = self._p_q[p]
-                proj.append([p // _N] + [round(float(v), 3) for v in d.qpos[q:q + 3]])
+                # [side, slot, x, y, z]: the slot id is stable for a shell's whole flight
+                proj.append([p // _N, p % _N] + [round(float(v), 3) for v in d.qpos[q:q + 3]])
         return {"t": round(self.time_s, 3), "tanks": tanks, "proj": proj, "ev": list(self._events)}
 
     def header(self) -> dict:

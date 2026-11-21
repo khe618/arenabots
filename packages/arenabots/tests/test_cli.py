@@ -144,7 +144,7 @@ def test_view_serves_replay(tmp_path):
         assert st == 200 and json.loads(body)["frames"] == [{"t": 0.05, "x": 1}]
         st, ct, body = _get(base + "/scene.js")
         assert st == 200 and "javascript" in ct and b"createScene" in body
-        for f in ("/player.js", "/timeline.js", "/vendor/three.module.min.js"):
+        for f in ("/player.js", "/timeline.js", "/fit.js", "/vendor/three.module.min.js"):
             st, ct, _ = _get(base + f)
             assert st == 200 and "javascript" in ct, f
         st, ct, _ = _get(base + "/style.css")

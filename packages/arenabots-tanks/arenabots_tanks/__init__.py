@@ -25,7 +25,7 @@ class TanksEnvironment:
 
     name = "tanks"
     version = "0.1.0"
-    replay_schema = "tanks/1"
+    replay_schema = "tanks/2"  # 2: proj entries gained a slot id
     config = MatchConfig(steps=P.MATCH_STEPS, control_hz=P.CONTROL_HZ, step_budget_s=0.001,
                          match_budget_s=1.2, reset_budget_s=2.0, step_hard_limit_s=0.05,
                          series_len=4)
