@@ -3,8 +3,7 @@
 // Scene module contract (what the shared player expects from an environment's scene.js):
 //   export function createScene(THREE, root, header, meta) -> {
 //     update(frame, events), setFollow(side | null), setCones(bool), dispose(),
-//     colors: [css, css], view: { center: [x, y, z], radius, bounds?: [[x, y, z], ...] },
-//     focus() -> [x, y, z] | null }
+//     colors: [css, css], view: { center: [x, y, z], radius }, focus() -> [x, y, z] | null }
 //   update's optional third argument { seeked } says the player jumped (scrub, restart): the
 //   scene then resets effects instead of inferring a seek from the size of the time step.
 //   export const angleKeys          frame keys holding angles (interpolated the short way)
@@ -594,7 +593,7 @@ export function createScene(THREE, root, header, meta) {
     setCones(on) { conesOn = !!on; cones.forEach((c, s) => { c.visible = conesOn && tanks[s].deadT === null; }); },
     dispose,
     colors: SIDE.map((s) => s.css),
-    view: { center: [0, 0, 0], radius: half * 1.25, bounds: arenaBounds(half + wallT + 0.08, wallH + 0.18) },
+    view: { center: [0, 0, 0], radius: half * 1.25 },
     focus() {
       if (follow === null) return null;
       const tk = tanks[follow];
@@ -602,13 +601,6 @@ export function createScene(THREE, root, header, meta) {
       return [v.x, v.y, v.z];
     },
   };
-}
-
-/** The arena's outer corners (incl. the corner posts) in three.js coordinates (y up). */
-function arenaBounds(e, top) {
-  const pts = [];
-  for (const x of [-e, e]) for (const z of [-e, e]) for (const y of [0, top]) pts.push([x, y, z]);
-  return pts;
 }
 
 function makeDotTexture(THREE) {

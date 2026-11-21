@@ -3,13 +3,13 @@
 // next to this page) owns everything drawn in the world. Scene contract (documented in
 // full in the reference scene module), summarised here:
 //   createScene(THREE, root, header, meta) -> { update(frame, events, {seeked}), setFollow(side|null),
-//     setCones(bool), dispose(), colors?, view?: {center, radius, bounds?: [[x,y,z], ...]},
+//     setCones(bool), dispose(), colors?, view?: {center, radius},
 //     focus?() -> [x,y,z]|null }
 //   optional module exports: angleKeys, tupleIds, timelineMarks(frames), summary(result)
 //   root = { scene, camera, renderer, overlay (DOM layer over the canvas), sidePanels: [el, el] }
 import * as THREE from "three";
 import { sampleAt, lerpFrame, clockFromPlayback, eventsBetween } from "./timeline.js";
-import { fitPortrait } from "./fit.js";
+import { fitOrbit } from "./fit.js";
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
@@ -132,28 +132,11 @@ async function main() {
   let followSide = null;
 
   function fit() {
-    const aspect = camera.aspect;
-    const portrait = aspect < 0.85;
-    // Landscape: a broadcast angle that may crop the nearest corner. Portrait: a diamond
-    // (rotated 45 deg) fitted to the width with the corners just inside the edges, at the
-    // elevation that lets it use the most height while staying a tilted 3D view.
-    orbit.theta = portrait ? -Math.PI / 4 : Math.PI / 4;
-    orbit.phi = portrait ? 0.5 : 0.88;
-    const vfov = THREE.MathUtils.degToRad(camera.fov);
-    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * aspect);
-    let r = (view.radius / Math.sin(Math.min(vfov, hfov) / 2)) * 0.72;
-    if (portrait) {
-      if (Array.isArray(view.bounds) && view.bounds.length) {
-        const f = fitPortrait({ points: view.bounds, center: view.center, theta: orbit.theta,
-          fovDeg: camera.fov, aspect, margin: 0.96 });
-        orbit.phi = f.phi;
-        r = f.r;
-      } else {
-        r = view.radius / Math.sin(Math.min(vfov, hfov) / 2);
-      }
-    }
-    goal.radius = r;
-    if (!userMoved) orbit.radius = r;
+    const o = fitOrbit({ radius: view.radius, fovDeg: camera.fov, aspect: camera.aspect });
+    orbit.theta = o.theta;
+    orbit.phi = o.phi;
+    goal.radius = o.r;
+    if (!userMoved) orbit.radius = o.r;
   }
 
   function resize() {

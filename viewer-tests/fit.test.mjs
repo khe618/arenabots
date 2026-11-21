@@ -1,33 +1,37 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitDistance, screenExtent } from "../packages/arenabots/arenabots/viewer/fit.js";
+import { fitOrbit, projectNdc } from "../packages/arenabots/arenabots/viewer/fit.js";
 
-const e = 4.3;
-const box = [];
-for (const x of [-e, e]) for (const z of [-e, e]) for (const y of [0, 0.8]) box.push([x, y, z]);
+// The arena the default view frames: 8 m interior, walls 0.1 m, posts ~0.78 m tall; radius 5.
+const R = 5, e = 4.18;
+const near = [-e, 0, e], far = [e, 0, -e]; // three.js coords of side 0 / side 1 spawn corners
 
-for (const [label, aspect, theta, phi] of [["phone 390x650", 390 / 650, 0, 0.62], ["desktop", 1280 / 650, Math.PI / 4, 0.88]]) {
-  test(`fitDistance keeps the whole arena on screen (${label})`, () => {
-    const args = { points: box, center: [0, 0, 0], theta, phi, fovDeg: 42, aspect, margin: 0.92 };
-    const r = fitDistance(args);
-    const m = screenExtent({ ...args, r });
-    assert.ok(m <= 0.92 && m > 0.9, `extent ${m} at r=${r}`);
-    assert.ok(screenExtent({ ...args, r: r * 0.9 }) > 0.92); // and not needlessly far
-  });
-}
+test("portrait framing is the owner-approved diamond (cb31520 parameters)", () => {
+  const aspect = 390 / 650, fovDeg = 42;
+  const o = fitOrbit({ radius: R, fovDeg, aspect });
+  const hfov = 2 * Math.atan(Math.tan((21 * Math.PI) / 180) * aspect);
+  assert.equal(o.theta, -Math.PI / 4);
+  assert.equal(o.phi, 0.62);
+  assert.ok(Math.abs(o.r - (R / Math.sin(hfov / 2)) * 0.78) < 1e-9);
+});
 
-import { fitPortrait, screenBox } from "../packages/arenabots/arenabots/viewer/fit.js";
+test("landscape framing is unchanged", () => {
+  const o = fitOrbit({ radius: R, fovDeg: 42, aspect: 1280 / 650 });
+  assert.equal(o.theta, Math.PI / 4);
+  assert.equal(o.phi, 0.88);
+  assert.ok(Math.abs(o.r - (R / Math.sin((21 * Math.PI) / 180)) * 0.72) < 1e-9);
+});
 
 for (const [w, h] of [[390, 844], [390, 650]]) {
-  test(`portrait diamond: corners just inside the width, arena fills the height it can (${w}x${h})`, () => {
-    const aspect = w / h, theta = -Math.PI / 4;
-    const f = fitPortrait({ points: box, center: [0, 0, 0], theta, fovDeg: 42, aspect, margin: 0.96 });
-    const b = screenBox({ points: box, center: [0, 0, 0], theta, phi: f.phi, r: f.r, fovDeg: 42, aspect });
-    assert.ok(b.minX >= -0.961 && b.maxX <= 0.961, JSON.stringify(b)); // inside the frame
-    assert.ok(Math.max(-b.minX, b.maxX) > 0.95, JSON.stringify(b)); // and fitted to the width
-    assert.ok(b.minY >= -0.961 && b.maxY <= 0.961, JSON.stringify(b));
-    // a flat diamond can use at most ~aspect of the height; we get close to that
-    assert.ok(f.fill > 0.85 * aspect, `fill ${f.fill} at phi ${f.phi}`);
-    assert.ok(f.phi >= 0.3, String(f.phi)); // still a 3D view, not straight down
+  test(`portrait ${w}x${h}: arena centre is centred, near and far corners on screen`, () => {
+    const aspect = w / h, fovDeg = 42, center = [0, 0, 0];
+    const o = fitOrbit({ radius: R, fovDeg, aspect });
+    const view = { center, ...o, fovDeg, aspect };
+    const c = projectNdc(center, view);
+    assert.ok(Math.abs(c[0]) < 1e-9 && Math.abs(c[1]) < 1e-9, String(c));
+    for (const p of [near, far]) {
+      const [x, y] = projectNdc(p, view);
+      assert.ok(Math.abs(x) < 0.05 && Math.abs(y) < 1, `${p} -> ${x}, ${y}`); // on the vertical axis, in frame
+    }
   });
 }
