@@ -15,3 +15,19 @@ for (const [label, aspect, theta, phi] of [["phone 390x650", 390 / 650, 0, 0.62]
     assert.ok(screenExtent({ ...args, r: r * 0.9 }) > 0.92); // and not needlessly far
   });
 }
+
+import { fitPortrait, screenBox } from "../packages/arenabots/arenabots/viewer/fit.js";
+
+for (const [w, h] of [[390, 844], [390, 650]]) {
+  test(`portrait diamond: corners just inside the width, arena fills the height it can (${w}x${h})`, () => {
+    const aspect = w / h, theta = -Math.PI / 4;
+    const f = fitPortrait({ points: box, center: [0, 0, 0], theta, fovDeg: 42, aspect, margin: 0.96 });
+    const b = screenBox({ points: box, center: [0, 0, 0], theta, phi: f.phi, r: f.r, fovDeg: 42, aspect });
+    assert.ok(b.minX >= -0.961 && b.maxX <= 0.961, JSON.stringify(b)); // inside the frame
+    assert.ok(Math.max(-b.minX, b.maxX) > 0.95, JSON.stringify(b)); // and fitted to the width
+    assert.ok(b.minY >= -0.961 && b.maxY <= 0.961, JSON.stringify(b));
+    // a flat diamond can use at most ~aspect of the height; we get close to that
+    assert.ok(f.fill > 0.85 * aspect, `fill ${f.fill} at phi ${f.phi}`);
+    assert.ok(f.phi >= 0.3, String(f.phi)); // still a 3D view, not straight down
+  });
+}

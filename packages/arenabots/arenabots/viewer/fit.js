@@ -42,3 +42,37 @@ export function fitDistance({ points, center, theta, phi, fovDeg, aspect, margin
   }
   return hi;
 }
+
+/** Screen-space bounds {minX, maxX, minY, maxY} (NDC) of `points` from an orbit. */
+export function screenBox({ points, center, theta, phi, r, fovDeg, aspect }) {
+  const eye = orbitPosition(center, theta, phi, r);
+  const f = norm(sub(center, eye));
+  const right = norm(cross(f, [0, 1, 0]));
+  const up = cross(right, f);
+  const ty = Math.tan((fovDeg * Math.PI) / 360), tx = ty * aspect;
+  const box = { minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity };
+  for (const p of points) {
+    const d = sub(p, eye);
+    const z = dot(d, f);
+    const x = dot(d, right) / (z * tx), y = dot(d, up) / (z * ty);
+    box.minX = Math.min(box.minX, x); box.maxX = Math.max(box.maxX, x);
+    box.minY = Math.min(box.minY, y); box.maxY = Math.max(box.maxY, y);
+  }
+  return box;
+}
+
+/**
+ * Portrait framing: for azimuth `theta`, try each elevation in `phis`, fit the distance so the
+ * points sit just inside the frame, and keep the most tilted (most 3D) elevation whose vertical
+ * fill is within `slack` of the best one. Returns { phi, r, fill } (fill = used height, 0..1).
+ */
+export function fitPortrait({ points, center, theta, fovDeg, aspect, margin = 0.96,
+  phis = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7], slack = 0.92 }) {
+  const tries = phis.map((phi) => {
+    const r = fitDistance({ points, center, theta, phi, fovDeg, aspect, margin });
+    const b = screenBox({ points, center, theta, phi, r, fovDeg, aspect });
+    return { phi, r, fill: (b.maxY - b.minY) / 2 };
+  });
+  const best = Math.max(...tries.map((t) => t.fill));
+  return tries.filter((t) => t.fill >= slack * best).pop();
+}
