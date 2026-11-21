@@ -15,9 +15,16 @@ ACTION = "action"
 ERROR = "error"
 
 
+def _default(o):
+    """json fallback: numpy scalars/arrays (also nested inside lists) become plain Python."""
+    if hasattr(o, "tolist"):
+        return o.tolist()
+    raise TypeError(f"not JSON serializable: {type(o).__name__}")
+
+
 def encode(msg: dict) -> str:
     """Serialise one message as a single line (with trailing newline)."""
-    return json.dumps(msg, separators=(",", ":")) + "\n"
+    return json.dumps(msg, separators=(",", ":"), default=_default) + "\n"
 
 
 def decode(line: str) -> dict | None:

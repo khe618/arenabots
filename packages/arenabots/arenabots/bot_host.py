@@ -22,13 +22,6 @@ def _load_agent_class(bot_dir: str):
     return module.Agent
 
 
-def _jsonable(action):
-    """Convert numpy arrays/scalars to plain lists; anything else is passed through."""
-    if hasattr(action, "tolist"):
-        return action.tolist()
-    return action
-
-
 def main(argv: list[str]) -> int:
     bot_dir = os.path.abspath(argv[1])
     out = os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n", buffering=1)
@@ -68,7 +61,12 @@ def main(argv: list[str]) -> int:
         elif kind == protocol.ACT:
             try:
                 action = agent.act(msg.get("obs", {}))
-                send({"t": protocol.ACTION, "i": msg.get("i"), "a": _jsonable(action)})
+                try:
+                    line = protocol.encode({"t": protocol.ACTION, "i": msg.get("i"), "a": action})
+                except (TypeError, ValueError):  # unserialisable junk: referee treats None as no-op
+                    line = protocol.encode({"t": protocol.ACTION, "i": msg.get("i"), "a": None})
+                out.write(line)
+                out.flush()
             except BaseException:
                 return fail("act")
     return 0
