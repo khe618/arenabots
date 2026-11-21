@@ -81,6 +81,29 @@ PROJECTILE_RADIUS = 0.03
 PROJECTILE_MASS = 0.1
 PARK_Z = -10.0  # parked projectiles float here (gravcomp=1, no contacts)
 PARK_SPACING = 0.5  # x/y spacing between parked projectiles, m
+# The muzzle site sits clear of the barrel so a spawned projectile never
+# overlaps its own tank: barrel tip + barrel cap + projectile radius + gap.
+MUZZLE_OFFSET = BARREL_LENGTH + BARREL_RADIUS + PROJECTILE_RADIUS + 0.01
+
+# --- match rules (game.py) --------------------------------------------------
+MATCH_STEPS = 1200  # 60 s at CONTROL_HZ
+HEALTH_MAX = 100.0
+DAMAGE = 10.0  # per projectile hit on the enemy tank
+HEAT_PER_SHOT = 25.0
+HEAT_MAX = 100.0  # a shot is allowed only if heat + HEAT_PER_SHOT <= HEAT_MAX
+HEAT_COOL_PER_S = 20.0
+COOLDOWN_S = 0.4  # min time between two shots of one tank
+MUZZLE_SPEED = 10.0  # m/s along the barrel, plus the tank's own velocity
+MUZZLE_PITCH = 0.02  # rad above the barrel axis
+# Projectiles feel this fraction of gravity (the rest is cancelled with body
+# gravcomp). At full gravity a 10 m/s shot fired near-flat from 0.22 m drops
+# to the floor within ~2-3 m. With 0.25 and the pitch above, a shot hits a
+# tank square-on from ~1.5 m to ~5 m (measured); a steeper pitch (0.04) reaches
+# 6 m but glances off the turret top at 2-3 m and barely shoves. Task 7 tunes.
+PROJECTILE_GRAVITY_SCALE = 0.25
+HIT_PARK_DELAY_S = 0.05  # a projectile that hit stays in the physics this long (the shove)
+SELF_HIT_GRACE_S = 0.1  # contacts with the shooter's own tank are ignored this long
+PROJECTILE_MAX_AGE_S = 3.0  # safety: a projectile still flying after this is parked
 
 # --- collision bits and geom groups (see module docstring) -------------------
 BIT_WORLD = 1

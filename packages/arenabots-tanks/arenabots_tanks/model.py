@@ -8,7 +8,8 @@ Names (stable; game.py, sensors.py and the viewer rely on them):
                floor
     joints     tank{s}_free, tank{s}_wheel_l, tank{s}_wheel_r, tank{s}_turret,
                proj{s}_{k} (free)
-    sites      muzzle{s} (just past the barrel tip, +x of the turret frame)
+    sites      muzzle{s} (+x of the turret frame at MUZZLE_OFFSET: a projectile
+               spawned there clears its own barrel)
     actuators  tank{s}_left, tank{s}_right, tank{s}_turret, in that order for
                s = 0 then 1, so data.ctrl[3*s:3*s+3] is (left, right, turret).
                Every actuator has ctrlrange [-1, 1]; `gear` scales to torque.
@@ -19,8 +20,9 @@ Projectile parking (the mechanism game.py must use): a parked projectile sits
 at park_pose(side, k) (z = PARK_Z, below the floor) with zero velocity; its
 geom has contype = conaffinity = 0 and its body has gravcomp = 1, so it
 neither collides nor falls. To fire: set model.geom_contype / geom_conaffinity
-to BIT_PROJ / (BIT_WORLD | BIT_TANK) and model.body_gravcomp to 0, then write
-its free-joint qpos/qvel at the muzzle. To park again: reverse those three
+(and the body-level body_contype / body_conaffinity, which MuJoCo >= 3.1 uses
+for broadphase filtering) to BIT_PROJ / (BIT_WORLD | BIT_TANK) and model.body_gravcomp to 0, then write
+its free-joint qpos/qvel at the muzzle. To park again: reverse those
 fields and write park_pose() with zero qvel. Mutating these model fields is
 safe because each match compiles its own MjModel.
 """
@@ -108,7 +110,7 @@ def _tank(s: int, spawn) -> str:
         <geom name="barrel{s}" type="capsule" size="{P.BARREL_RADIUS:g}"
               fromto="{_f(P.TURRET_RADIUS / 2, 0, 0, P.BARREL_LENGTH, 0, 0)}"
               mass="0" {col} material="barrel"/>
-        <site name="muzzle{s}" pos="{_f(P.BARREL_LENGTH + P.BARREL_RADIUS, 0, 0)}" size="0.01"/>
+        <site name="muzzle{s}" pos="{_f(P.MUZZLE_OFFSET, 0, 0)}" size="0.01"/>
       </body>
     </body>"""
 
