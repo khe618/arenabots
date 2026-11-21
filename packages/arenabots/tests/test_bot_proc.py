@@ -1,0 +1,91 @@
+import os
+import time
+from pathlib import Path
+
+from arenabots.bot_proc import BotProcess
+
+BOTS = Path(__file__).parent / "bots"
+INFO = {"side": 0}
+
+
+def pid_exists(pid: int) -> bool:
+    if os.name == "nt":
+        import ctypes
+
+        h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ctypes.windll.kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        ctypes.windll.kernel32.CloseHandle(h)
+        return code.value == 259  # STILL_ACTIVE
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def test_good_bot_round_trip():
+    with BotProcess(BOTS / "good", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        action, elapsed = bot.act(0, {"x": 1}, 1.0)
+        assert action == [0.5]
+        assert elapsed < 0.2
+
+
+def test_prints_do_not_corrupt_protocol(tmp_path):
+    log = tmp_path / "bot.log"
+    with BotProcess(BOTS / "prints", log) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        for i in range(3):
+            assert bot.act(i, {"step": i}, 1.0)[0] == [0.25]
+    text = log.read_text()
+    assert "debug init" in text and "debug reset" in text and "debug act" in text
+    assert "c-level write to fd 1" in text
+
+
+def test_hang_in_init_times_out_and_is_killed():
+    bot = BotProcess(BOTS / "hang_init", None)
+    pid = bot._proc.pid
+    t0 = time.perf_counter()
+    assert bot.start_and_reset(INFO, 0.5) is False
+    assert time.perf_counter() - t0 < 1.5
+    bot.close()
+    bot.close()  # idempotent
+    assert not pid_exists(pid)
+    assert not bot.alive
+
+
+def test_slow_step_returns_none_and_late_reply_is_discarded():
+    with BotProcess(BOTS / "slow", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        action, elapsed = bot.act(0, {"step": 0}, 0.05)
+        assert action is None
+        assert 0.04 <= elapsed < 0.15
+        action, _ = bot.act(1, {"step": 1}, 2.0)
+        assert action == [1.0]
+
+
+def test_crash_in_act_marks_dead(tmp_path):
+    with BotProcess(BOTS / "crash_act", tmp_path / "log.txt") as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        action, _ = bot.act(0, {}, 2.0)
+        assert action is None
+        assert bot.alive is False
+        assert bot.act(1, {}, 0.5)[0] is None  # safe after death
+
+
+def test_relative_paths_resolve_to_bot_dir(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with BotProcess(BOTS / "relpath", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        assert bot.act(0, {}, 1.0)[0] == [0.25]
+
+
+def test_close_after_process_died_is_safe():
+    bot = BotProcess(BOTS / "crash_act", None)
+    bot.start_and_reset(INFO, 5.0)
+    bot.act(0, {}, 2.0)
+    bot.close()
+    bot.close()
