@@ -105,6 +105,15 @@ HIT_PARK_DELAY_S = 0.05  # a projectile that hit stays in the physics this long 
 SELF_HIT_GRACE_S = 0.1  # contacts with the shooter's own tank are ignored this long
 PROJECTILE_MAX_AGE_S = 3.0  # safety: a projectile still flying after this is parked
 
+# --- sensors (sensors.py) ----------------------------------------------------
+CONE_HALF_ANGLE = math.radians(30)  # enemy visible within this angle of the turret direction
+SENSOR_RANGE = 12.0  # m, enemy detection range
+POS_NOISE_STD = 0.05  # m, Gaussian noise on the enemy's relative position
+LIDAR_RAYS = 16  # ranges at k * 360/16 deg from the chassis heading, counter-clockwise
+LIDAR_MAX = 6.0  # m, a ray hitting nothing (or farther) reads this
+LIDAR_NOISE_STD = 0.02  # m
+SENSOR_DELAY_STEPS = 2  # observe() returns the state of this many control steps ago
+
 # --- collision bits and geom groups (see module docstring) -------------------
 BIT_WORLD = 1
 BIT_TANK = 2

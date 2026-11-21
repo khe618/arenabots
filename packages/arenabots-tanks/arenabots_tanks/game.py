@@ -13,6 +13,12 @@ Design notes
   control step the hit lands.
   A projectile touching anything else (floor, wall, block, its own tank after
   SELF_HIT_GRACE_S) is parked at once and reported as a "miss".
+- A projectile touching the enemy tank and something else in the same substep
+  is a hit: the contact scan looks for enemy-tank contacts before misses.
+- After the substeps, mj_kinematics refreshes the derived positions (xpos,
+  site_xpos, geom_xpos), which mj_step leaves one physics step stale, so firing
+  and the sensors read the current pose.
+- Health never goes below 0.
 - Recoil is an instantaneous velocity change of the shooter's chassis free
   joint: -(projectile mass * muzzle velocity) / tank subtree mass.
 """
@@ -29,6 +35,7 @@ from arenabots.contract import MatchResult
 from . import params as P
 from .arena import Layout, generate_layout
 from .model import build_mjcf, park_pose
+from .sensors import Sensors
 
 _PARKED, _FLYING, _SPENT = 0, 1, 2
 _N = P.PROJECTILES_PER_TANK
@@ -43,16 +50,19 @@ def _wrap(a: float) -> float:
     return (a + math.pi) % (2 * math.pi) - math.pi
 
 
-def _clean_action(raw) -> np.ndarray:
+def _clean_action(raw) -> list[float]:
     """[left, right, turret, fire]: non-finite -> 0, missing -> 0, drives clipped to [-1, 1]."""
-    out = np.zeros(4)
-    try:
-        arr = np.asarray(raw, dtype=float).ravel()[:4]
-    except (TypeError, ValueError):
-        return out
-    out[: arr.size] = arr
-    out = np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
-    out[:3] = np.clip(out[:3], -1.0, 1.0)
+    try:  # fast path: a flat sequence of numbers (the referee always sends one)
+        vals = [float(v) for v in raw[:4]]
+    except (TypeError, ValueError, IndexError, KeyError):
+        try:
+            vals = np.asarray(raw, dtype=float).ravel()[:4].tolist()
+        except (TypeError, ValueError):
+            vals = []
+    out = [0.0, 0.0, 0.0, 0.0]
+    for i, v in enumerate(vals):
+        if math.isfinite(v):
+            out[i] = v if i == 3 else min(1.0, max(-1.0, v))
     return out
 
 
@@ -107,6 +117,7 @@ class TanksMatch:
         self._hit_park_substeps = max(1, round(P.HIT_PARK_DELAY_S / P.TIMESTEP))
 
         mujoco.mj_forward(m, self.data)
+        self._sensors = Sensors(self)
 
     # --- test-only hooks ------------------------------------------------------
     def place(self, side: int, x: float, y: float, yaw: float, turret: float = 0.0) -> None:
@@ -117,6 +128,7 @@ class TanksMatch:
         d.qpos[self._turret_q[side]] = turret
         d.qvel[self._tank_dofs[side]] = 0.0
         mujoco.mj_forward(self.model, d)
+        self._sensors.retake(self.steps)
 
     def _set_health(self, side: int, hp: float) -> None:
         """TEST HOOK: overwrite a tank's health."""
@@ -124,11 +136,13 @@ class TanksMatch:
 
     # --- Match protocol -------------------------------------------------------
     def observe(self, side: int) -> dict:
-        raise NotImplementedError("observations arrive with sensors.py")
+        return self._sensors.observe(side)
 
     def step(self, actions) -> None:
         if self.done:
             return
+        for s in (0, 1):  # the delayed observations need every step's snapshot
+            self._sensors.ensure(s, self.steps)
         self._events = []
         acts = [_clean_action(actions[s] if s < len(actions) else None) for s in (0, 1)]
         for s in (0, 1):
@@ -274,6 +288,11 @@ class TanksMatch:
                 age = (self._substep - self._p_fired[p]) * P.TIMESTEP
                 if age > P.PROJECTILE_MAX_AGE_S or d.qpos[self._p_q[p] + 2] < -1.0:
                     self._miss(p)
+        mujoco.mj_kinematics(m, d)
+
+    def _chassis_yaw(self, side: int) -> float:
+        q = self._free_q[side]
+        return _yaw(self.data.qpos[q + 3:q + 7])
 
     def _scan_contacts(self) -> None:
         d = self.data
@@ -283,15 +302,20 @@ class TanksMatch:
         g2 = np.asarray(d.contact.geom2)
         p1 = self._proj_of_geom[g1]
         p2 = self._proj_of_geom[g2]
+        pairs = []
         for i in np.flatnonzero((p1 >= 0) | (p2 >= 0)):
             p, other = (int(p1[i]), int(g2[i])) if p1[i] >= 0 else (int(p2[i]), int(g1[i]))
+            pairs.append((p, int(self._tank_of_geom[other])))
+        # hits first: a projectile touching the enemy and the floor at once is a hit
+        for p, owner in pairs:
+            side = p // _N
+            if self._p_state[p] == _FLYING and owner == 1 - side:
+                self._hit(p, side, owner)
+        for p, owner in pairs:
             if self._p_state[p] != _FLYING:
                 continue
             side = p // _N
-            owner = self._tank_of_geom[other]
-            if owner == 1 - side:
-                self._hit(p, side, owner)
-            elif owner == side:
+            if owner == side:
                 age = (self._substep - self._p_fired[p]) * P.TIMESTEP
                 if age >= P.SELF_HIT_GRACE_S:
                     self._miss(p)
@@ -301,13 +325,14 @@ class TanksMatch:
     def _hit(self, p: int, shooter: int, target: int) -> None:
         self._p_state[p] = _SPENT
         self._p_spent[p] = self._substep
-        self.health[target] -= P.DAMAGE
+        self.health[target] = max(0.0, self.health[target] - P.DAMAGE)
         st = self.stats[shooter]
         st["hits"] += 1
         st["damage_dealt"] += P.DAMAGE
         q = self._p_q[p]
         x, y = (round(float(c), 3) for c in self.data.qpos[q:q + 2])
-        self._events.append({"k": "hit", "s": shooter, "t": target, "dmg": P.DAMAGE, "x": x, "y": y})
+        self._events.append({"k": "hit", "s": shooter, "tgt": target, "dmg": P.DAMAGE, "x": x, "y": y})
+        self._sensors.on_hit(shooter, target, x, y)
 
     def _check_end(self) -> None:
         dead = [h <= 0 for h in self.health]

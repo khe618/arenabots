@@ -208,10 +208,81 @@ def test_deterministic_same_seed_same_actions():
 
 @pytest.mark.perf
 def test_sim_cost():
-    m = TanksMatch(seed=3)
-    t0 = time.process_time()
-    run(m, [NOOP, NOOP], P.MATCH_STEPS)
-    cost = time.process_time() - t0
-    print(f"sim cost: {cost:.3f} s CPU for {P.MATCH_STEPS} steps")
-    assert m.done
+    """One no-op match as the referee runs it: both sides observe every step.
+
+    Best of 3: this machine's CPU time per match swings ~2x under background load
+    (seen 0.16-0.55 s for the same match), so one sample makes a flaky test.
+    """
+    costs = []
+    for _ in range(3):
+        m = TanksMatch(seed=3)
+        t0 = time.process_time()
+        while not m.done:
+            m.observe(0)
+            m.observe(1)
+            m.step([NOOP, NOOP])
+        costs.append(time.process_time() - t0)
+        assert m.steps == P.MATCH_STEPS
+    cost = min(costs)
+    print(f"sim cost: {cost:.3f} s CPU (best of {[round(c, 3) for c in costs]}) "
+          f"for {P.MATCH_STEPS} steps incl. both observes")
     assert cost <= 0.5
+
+
+# --- Task 5 review carry-overs ---------------------------------------------------
+def test_muzzle_position_is_current_when_firing():
+    import mujoco
+    m = TanksMatch(seed=0, layout=OPEN)
+    run(m, [[1.0, 1.0, 1.0, 0.0], NOOP], 30)  # moving and turning the turret
+    fresh = mujoco.MjData(m.model)
+    fresh.qpos[:] = m.data.qpos
+    mujoco.mj_kinematics(m.model, fresh)
+    want = np.array(fresh.site_xpos[m._muzzle[0]])
+    m._try_fire(0)
+    q = m._p_q[0]
+    assert np.allclose(m.data.qpos[q:q + 3], want, atol=1e-9)
+
+
+def test_hit_wins_over_simultaneous_miss():
+    import mujoco
+    m = duel()
+    p = 0  # projectile 0 of side 0, placed touching the floor and tank 1's chassis
+    m._set_collision(p, P.BIT_PROJ, P.BIT_WORLD | P.BIT_TANK)
+    m.model.body_gravcomp[m._p_body[p]] = 1.0 - P.PROJECTILE_GRAVITY_SCALE
+    m._p_state[p] = 1  # flying
+    face = 1.5 - P.CHASSIS_SIZE[0] / 2  # x of tank 1's front (-x) face
+    q = m._p_q[p]
+    m.data.qpos[q:q + 3] = (face - P.PROJECTILE_RADIUS + 0.005, 0.1, P.PROJECTILE_RADIUS - 0.005)
+    mujoco.mj_forward(m.model, m.data)
+    others = set()
+    for c in m.data.contact:
+        g = {int(c.geom1), int(c.geom2)}
+        if m._p_geom[p] in g:
+            others |= g - {m._p_geom[p]}
+    assert m.model.geom("floor").id in others  # the setup really touches both
+    assert any(m._tank_of_geom[g] == 1 for g in others)
+    m._scan_contacts()
+    assert m.health[1] == pytest.approx(90.0)
+    assert [e["k"] for e in m._events] == ["hit"]
+
+
+def test_hit_event_uses_tgt_key():
+    m = duel()
+    m.step([FIRE, NOOP])
+    evs = []
+    for _ in range(20):
+        m.step([NOOP, NOOP])
+        evs += [e for e in m.frame()["ev"] if e["k"] == "hit"]
+    assert len(evs) == 1
+    assert evs[0]["tgt"] == 1 and "t" not in evs[0]
+
+
+def test_health_clamped_at_zero():
+    m = duel()
+    m._set_health(1, 5.0)
+    m.step([FIRE, NOOP])
+    run(m, [NOOP, NOOP], 20)
+    assert m.done
+    assert m.health[1] == 0.0
+    assert m.frame()["tanks"][1]["hp"] == 0.0
+    assert m.result().stats["health"][1] == 0.0
