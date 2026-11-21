@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arenabots"
+version = "0.1.0"
+description = "Environment-neutral SDK for the Arenabots bot competition platform"
+requires-python = ">=3.10"
+dependencies = ["numpy"]
+
+[tool.setuptools.packages.find]
+include = ["arenabots*"]
+
+[tool.setuptools.package-data]
+arenabots = ["viewer/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
