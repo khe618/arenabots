@@ -167,6 +167,16 @@ def test_projectile_pool_exhaustion_is_safe():
     assert len(m.frame()["proj"]) == P.PROJECTILES_PER_TANK
 
 
+def test_clean_action_rejects_strings_and_huge_ints():
+    from arenabots_tanks.game import _clean_action
+    assert _clean_action("1234") == [0.0, 0.0, 0.0, 0.0]
+    assert _clean_action(b"1234") == [0.0, 0.0, 0.0, 0.0]
+    assert _clean_action([10**400, 0.5, 0, 1]) == [0.0, 0.0, 0.0, 0.0]
+    assert _clean_action([[10**400], 0, 0, 0]) == [0.0, 0.0, 0.0, 0.0]
+    m = TanksMatch(seed=0, layout=OPEN)
+    m.step([[10**400, 0, 0, 0], "1234"])  # must not raise
+
+
 def test_bad_actions_do_not_crash():
     m = TanksMatch(seed=0, layout=OPEN)
     m.step([[float("nan")] * 4, [5.0, -5.0, 9.0, 1.0]])

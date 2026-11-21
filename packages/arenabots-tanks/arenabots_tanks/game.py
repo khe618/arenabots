@@ -52,12 +52,14 @@ def _wrap(a: float) -> float:
 
 def _clean_action(raw) -> list[float]:
     """[left, right, turret, fire]: non-finite -> 0, missing -> 0, drives clipped to [-1, 1]."""
+    if isinstance(raw, (str, bytes, bytearray)):
+        return [0.0, 0.0, 0.0, 0.0]
     try:  # fast path: a flat sequence of numbers (the referee always sends one)
         vals = [float(v) for v in raw[:4]]
-    except (TypeError, ValueError, IndexError, KeyError):
+    except (TypeError, ValueError, IndexError, KeyError, OverflowError):
         try:
             vals = np.asarray(raw, dtype=float).ravel()[:4].tolist()
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             vals = []
     out = [0.0, 0.0, 0.0, 0.0]
     for i, v in enumerate(vals):

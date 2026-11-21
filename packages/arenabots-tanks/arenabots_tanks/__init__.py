@@ -48,7 +48,10 @@ class TanksEnvironment:
         for v in raw:
             if isinstance(v, (bool, np.bool_)) or not isinstance(v, numbers.Real):
                 return None
-            f = float(v)
+            try:
+                f = float(v)
+            except OverflowError:  # e.g. a JSON integer like 10**400
+                return None
             if not math.isfinite(f):
                 return None
             out.append(min(1.0, max(-1.0, f)))

@@ -7,7 +7,7 @@ name = "arenabots-tanks"
 version = "0.1.0"
 description = "Arenabots environment 1: 1v1 wheeled tanks with turrets in MuJoCo"
 requires-python = ">=3.10"
-dependencies = ["arenabots", "numpy", "mujoco>=3.2", "gymnasium>=1.0"]
+dependencies = ["arenabots", "numpy", "mujoco>=4.0.1", "gymnasium>=1.0"]
 
 [project.entry-points."arenabots.envs"]
 tanks = "arenabots_tanks:ENV"

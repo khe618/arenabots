@@ -245,7 +245,8 @@ def test_sanitize_action():
     assert s((0, 0, 0, 0)) == [0.0, 0.0, 0.0, 0.0]
     assert all(type(v) is float for v in s([1, 0, 0, 0]))
     for bad in ([float("nan"), 0, 0, 0], [0, float("inf"), 0, 0], [0, 0, 0], [0, 0, 0, 0, 0],
-                "abcd", None, 5, {"a": 1}, [0, "x", 0, 0], [0, None, 0, 0], [[0], 0, 0, 0]):
+                "abcd", None, 5, {"a": 1}, [0, "x", 0, 0], [0, None, 0, 0], [[0], 0, 0, 0],
+                [10**400, 0, 0, 0], [0, 0, 0, -10**400]):
         assert s(bad) is None, bad
 
 
