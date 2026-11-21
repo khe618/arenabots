@@ -16,6 +16,7 @@ from . import registry
 from .botref import resolve
 from .checks import static_check
 from .referee import run_match, run_series
+from .replay import read_replay
 
 BUDGET_WARN_FRACTION = 0.8
 
@@ -207,6 +208,41 @@ def cmd_check(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_view(args) -> int:
+    import webbrowser
+
+    from .serve import make_server
+
+    path = Path(args.replay)
+    try:
+        doc = read_replay(path)
+    except ValueError as e:  # wrong format, or not JSON
+        raise CliError(f"{path} is not a replay file: {e}") from None
+    env_name = (doc.get("meta") or {}).get("env")
+    scene = None
+    try:
+        scene = registry.get_env(env_name).viewer_scene if env_name else None
+    except KeyError:
+        pass
+    has_scene = scene is not None and Path(scene).is_file()
+    srv = make_server(doc, scene if has_scene else None, port=args.port)
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}/"
+        note = "" if has_scene else f" (no viewer scene installed for {env_name!r}: result only)"
+        _emit(args, {"ok": True, "url": url, "replay": str(path), "env": env_name, "scene": has_scene},
+              f"serving {path} at {url}{note}\npress Ctrl-C to stop")
+        sys.stdout.flush()
+        if not args.no_open:
+            webbrowser.open(url)
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+    finally:
+        srv.server_close()
+    return 0
+
+
 # ---------------------------------------------------------------- entry
 
 def build_parser() -> argparse.ArgumentParser:
@@ -237,6 +273,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--seeds", type=int, default=10)
     sp = add("check", cmd_check, "static checks, then one match against a house bot")
     sp.add_argument("bot")
+    sp = add("view", cmd_view, "watch a replay in the browser (serves on 127.0.0.1)", env=False)
+    sp.add_argument("replay", help="a .json.gz replay file")
+    sp.add_argument("--port", type=int, default=0, help="port to serve on (default: a free one)")
+    sp.add_argument("--no-open", action="store_true", help="do not open a browser")
     return p
 
 
@@ -249,6 +289,12 @@ def main(argv: list[str] | None = None) -> None:
         code = 1
     except OSError as e:
         _emit(args, {"ok": False, "error": f"{type(e).__name__}: {e}"}, f"error: {e}")
+        code = 1
+    except Exception as e:  # never a bare traceback with empty stdout under --json
+        import traceback
+        traceback.print_exc(file=sys.stderr)
+        _emit(args, {"ok": False, "error": f"internal error: {type(e).__name__}: {e}"},
+              f"error: internal error: {type(e).__name__}: {e}")
         code = 1
     sys.stdout.flush()
     sys.exit(code)

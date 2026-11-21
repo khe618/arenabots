@@ -89,3 +89,90 @@ def test_eval_json(tmp_path):
 
 def test_usage_error():
     assert cli("run").returncode == 2
+
+
+def test_unexpected_exception_is_json(monkeypatch, capsys):
+    from arenabots import cli as cli_mod
+
+    def boom(args):
+        raise RuntimeError("kaboom")
+
+    monkeypatch.setattr(cli_mod, "cmd_envs", boom)
+    with pytest.raises(SystemExit) as e:
+        cli_mod.main(["envs", "--json"])
+    assert e.value.code == 1
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is False and "kaboom" in out["error"]
+
+
+def _get(url):
+    import urllib.error
+    import urllib.request
+    try:
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return r.status, r.headers.get("Content-Type", ""), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, "", b""
+
+
+def _view(replay, *extra):
+    p = subprocess.Popen([sys.executable, "-m", "arenabots.cli", "view", str(replay), "--no-open",
+                          "--port", "0", "--json", *extra], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, text=True)
+    line = p.stdout.readline()
+    return p, json.loads(line)
+
+
+def _replay(tmp_path, env="tanks", frames=()):
+    from arenabots.contract import MatchResult
+    from arenabots.replay import write_replay
+    path = tmp_path / "r.json.gz"
+    write_replay(path, {"arena": [8, 8]}, list(frames), MatchResult(1, "forfeit", {}),
+                 {"env": env, "names": ["a", "b"], "seed": 3})
+    return path
+
+
+def test_view_serves_replay(tmp_path):
+    path = _replay(tmp_path, frames=[{"t": 0.05, "x": 1}])
+    p, out = _view(path)
+    try:
+        assert out["ok"] is True and out["url"].startswith("http://127.0.0.1:")
+        base = out["url"].rstrip("/")
+        st, ct, body = _get(base + "/")
+        assert st == 200 and "text/html" in ct and b"player.js" in body
+        st, ct, body = _get(base + "/replay")
+        assert st == 200 and json.loads(body)["frames"] == [{"t": 0.05, "x": 1}]
+        st, ct, body = _get(base + "/scene.js")
+        assert st == 200 and "javascript" in ct and b"createScene" in body
+        for f in ("/player.js", "/timeline.js", "/vendor/three.module.min.js"):
+            st, ct, _ = _get(base + f)
+            assert st == 200 and "javascript" in ct, f
+        st, ct, _ = _get(base + "/style.css")
+        assert st == 200 and "text/css" in ct
+        # nothing outside the allow-list
+        for bad in ("/../cli.py", "/%2e%2e/cli.py", "/cli.py", "/viewer/", "/..%5Ccli.py", "//etc/passwd"):
+            assert _get(base + bad)[0] == 404, bad
+    finally:
+        p.terminate()
+        p.wait(timeout=10)
+
+
+def test_view_unknown_env_still_serves_result(tmp_path):
+    p, out = _view(_replay(tmp_path, env="nope"))
+    try:
+        assert out["ok"] is True and out["scene"] is False
+        base = out["url"].rstrip("/")
+        assert _get(base + "/replay")[0] == 200
+        assert _get(base + "/scene.js")[0] == 404
+    finally:
+        p.terminate()
+        p.wait(timeout=10)
+
+
+def test_view_bad_file(tmp_path):
+    bad = tmp_path / "x.json.gz"
+    bad.write_bytes(b"not gzip")
+    p = cli("view", str(bad), "--no-open", "--json")
+    assert p.returncode == 1 and js(p)["ok"] is False
+    p = cli("view", str(tmp_path / "missing.json.gz"), "--no-open", "--json")
+    assert p.returncode == 1 and js(p)["ok"] is False

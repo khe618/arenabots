@@ -12,7 +12,9 @@ Arenabots: players submit Python controllers that fight in physics environments.
 
 - Venv at repo root: `py -3.12 -m venv .venv`, then `.venv/Scripts/python -m pip install -e packages/arenabots pytest`
 - Tests: `.venv/Scripts/python -m pytest packages/arenabots -q`
-- CLI: added in a later task.
+- CLI: `.venv/Scripts/python -m arenabots.cli --help` (envs/new/run/eval/check/view).
+- Watch a replay: `arenabots view <replay.json.gz>` (serves on 127.0.0.1, Ctrl-C to stop).
+- Viewer JS tests (Node 22): `node --test "viewer-tests/*.test.mjs"` (a bare directory argument does not work).
 
 ## Constraints
 

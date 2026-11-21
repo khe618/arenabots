@@ -191,6 +191,8 @@ def test_header_shape():
     assert len(h["blocks"]) == len(m.layout.blocks)
     assert len(h["spawns"]) == 2
     assert "projectile_radius" in h["params"]
+    assert h["params"]["cone_half_angle"] == P.CONE_HALF_ANGLE  # the viewer draws the sensor cone
+    assert h["params"]["sensor_range"] == P.SENSOR_RANGE
 
 
 def test_matches_do_not_share_state():

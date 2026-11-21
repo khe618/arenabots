@@ -15,6 +15,9 @@ tanks = "arenabots_tanks:ENV"
 [tool.setuptools.packages.find]
 include = ["arenabots_tanks*"]
 
+[tool.setuptools.package-data]
+arenabots_tanks = ["viewer/*.js", "GUIDE.md"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["tests"]

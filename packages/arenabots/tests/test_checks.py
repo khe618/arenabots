@@ -55,3 +55,14 @@ def test_pycache_skipped(tmp_path):
     (tmp_path / "__pycache__").mkdir()
     (tmp_path / "__pycache__" / "z.py").write_text("import torch\n")
     assert static_check(tmp_path) == []
+
+
+def test_oversize_counts_skipped_dirs(tmp_path):
+    # the size cap counts every file; .venv etc. are skipped only for the import scan
+    mk(tmp_path)
+    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "w.bin").write_bytes(b"0" * (21 * 1024 * 1024))
+    (tmp_path / ".venv" / "x.py").write_text("import torch\n")
+    ps = static_check(tmp_path)
+    assert any("MB" in p for p in ps)
+    assert not any("torch" in p for p in ps)

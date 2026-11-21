@@ -43,7 +43,9 @@ def static_check(bot_dir: Path) -> list[str]:
     if not agent.is_file():
         problems.append("agent.py is missing")
     total = 0
-    for p in _files(bot_dir):
+    for p in bot_dir.rglob("*"):  # every file counts toward the cap, skipped dirs included
+        if not p.is_file():
+            continue
         try:
             total += p.stat().st_size
         except OSError:

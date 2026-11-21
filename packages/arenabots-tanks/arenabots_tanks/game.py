@@ -206,6 +206,8 @@ class TanksMatch:
                 "block_height": P.BLOCK_HEIGHT,
                 "health_max": P.HEALTH_MAX,
                 "heat_max": P.HEAT_MAX,
+                "cone_half_angle": P.CONE_HALF_ANGLE,
+                "sensor_range": P.SENSOR_RANGE,
             },
         }
 
