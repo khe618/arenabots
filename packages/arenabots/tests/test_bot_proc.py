@@ -251,3 +251,16 @@ def test_wait_stops_at_the_first_message_after_the_deadline():
         assert bot.collect(0, 0.05) == (None, 0.05)  # its reply came after that deadline
         assert time.perf_counter() - t0 < 0.01
         assert bot._peek is not None and bot._peek[0]["i"] == 0  # kept, not dropped
+
+
+def test_time_spent_not_draining_stdin_is_charged():
+    """lagdrain answers each request at once but leaves its tail unread for 40 ms, so the
+    writer is still busy with it when the next request is handed over. The next request's
+    clock runs from the hand-over, so the withheld time is charged (about the wall time)."""
+    obs = {"big": "x" * 50_000}
+    with BotProcess(BOTS / "lagdrain", None) as bot:
+        assert bot.start_and_reset(INFO, 5.0)
+        t0 = time.perf_counter()
+        charged = sum(bot.act(i, obs, 0.05)[1] for i in range(20))
+        wall = time.perf_counter() - t0
+        assert charged >= 0.6 * wall and charged >= 18 * 0.03, (charged, wall)

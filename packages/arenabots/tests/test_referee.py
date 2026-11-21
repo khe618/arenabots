@@ -190,3 +190,22 @@ def test_adversarial_bots_gain_nothing_and_forfeit(bad):
     assert time.perf_counter() - t0 < 10.0
     assert out.forfeits == (True, False) and out.result.winner == 1
     assert 0.0 <= out.bot_time_s[0] <= env.config.match_budget_s + env.config.step_hard_limit_s
+
+
+def test_bot_withholding_stdin_forfeits_on_budget():
+    """lagdrain gets its replies in on time, but the time it leaves requests unread is
+    charged, so it runs out of match budget (it used to play on charged almost nothing)."""
+    env = make_env(steps=100, step_hard_limit_s=0.05, match_budget_s=0.3)
+    big = {"big": "x" * 50_000}
+    real_observe = env.new_match
+
+    def new_match(seed):
+        m = real_observe(seed)
+        obs = m.observe
+        m.observe = lambda side: dict(obs(side), **big)
+        return m
+
+    env.new_match = new_match
+    out = run_match(env, (BOTS / "lagdrain", BOTS / "good"), 1, replay_path=None, log_dir=None)
+    assert out.forfeits == (True, False) and out.result.winner == 1
+    assert out.bot_time_s[0] > env.config.match_budget_s
