@@ -13,6 +13,10 @@ from .replay import write_replay
 
 @dataclass
 class MatchOutcome:
+    """Outcome of one match. ``bot_time_s``, ``timeouts``, ``forfeits`` and ``result.winner``
+    are in series order (0 = first bot passed in) when produced by run_series; ``result.stats``
+    and the replay are always in side terms (``swapped`` tells how to map them)."""
+
     result: MatchResult
     seed: int
     bot_time_s: tuple[float, float]
@@ -20,6 +24,7 @@ class MatchOutcome:
     forfeits: tuple[bool, bool]
     sim_time_s: float
     replay_path: Path | None
+    swapped: bool = False  # series only: True when the series' first bot played side 1
 
 
 def _start_bots(bots, infos, budget_s) -> list[bool]:
@@ -80,7 +85,10 @@ def run_match(env, bot_dirs, seed: int, *, replay_path: Path | None, log_dir: Pa
                 if timed_out:
                     timeouts[side] += 1
                     raw = None
-                action = env.sanitize_action(raw) if raw is not None else None
+                try:
+                    action = env.sanitize_action(raw) if raw is not None else None
+                except Exception:  # a bot-supplied value must never crash the referee
+                    action = None
                 actions.append(action if action is not None else list(env.noop_action))
                 if not bots[side].alive or total[side] > cfg.match_budget_s:
                     forfeit(side)
@@ -93,9 +101,9 @@ def run_match(env, bot_dirs, seed: int, *, replay_path: Path | None, log_dir: Pa
             step += 1
 
         if all(forfeits):
-            result = MatchResult(None, "double_forfeit", {"forfeits": list(forfeits)})
+            result = MatchResult(None, "double_forfeit", {})
         elif any(forfeits):
-            result = MatchResult(1 if forfeits[0] else 0, "forfeit", {"forfeits": list(forfeits)})
+            result = MatchResult(1 if forfeits[0] else 0, "forfeit", {})
         else:
             result = match.result()
 
@@ -127,6 +135,7 @@ def run_series(env, bot_dirs, seeds: list[int], *, out_dir: Path | None,
             log = Path(out_dir) / "logs" / f"match_{k + 1}"
         o = run_match(env, (bot_dirs[order[0]], bot_dirs[order[1]]), seed, replay_path=replay,
                       log_dir=log, names=(names[order[0]], names[order[1]]))
+        o.swapped = swap
         if swap:
             r = o.result
             if r.winner is not None:

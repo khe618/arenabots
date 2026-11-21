@@ -1,5 +1,5 @@
 class Agent:
-    """Returns malformed actions in rotation: None, a string, NaN, wrong length."""
+    """Returns malformed actions in rotation: None, a string, NaN, wrong length, huge ints, nested values."""
 
     def __init__(self):
         self.n = 0
@@ -9,4 +9,5 @@ class Agent:
 
     def act(self, obs):
         self.n += 1
-        return [None, "x", [float("nan")], [1, 2, 3]][self.n % 4]
+        bad = [None, "x", [float("nan")], [1, 2, 3], [10**400], [[1]], [{}]]
+        return bad[self.n % len(bad)]

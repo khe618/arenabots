@@ -52,6 +52,7 @@ def test_series_swaps_sides_and_reports_series_winner(tmp_path):
     assert doc["result"]["winner"] == 1
     # per-bot figures are in series order too
     assert len(outs[1].bot_time_s) == 2
+    assert [o.swapped for o in outs] == [False, True, False, True]
 
 
 def test_bad_action_becomes_noop(tmp_path):
@@ -59,6 +60,7 @@ def test_bad_action_becomes_noop(tmp_path):
     assert out.forfeits == (False, False)
     # bad_action only ever contributes the noop (0.0); good adds 0.5 per step
     assert out.result.winner == 1
+    assert "forfeits" not in out.result.stats
 
 
 def test_hang_forfeits(tmp_path):
