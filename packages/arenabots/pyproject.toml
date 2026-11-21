@@ -9,6 +9,9 @@ description = "Environment-neutral SDK for the Arenabots bot competition platfor
 requires-python = ">=3.10"
 dependencies = ["numpy"]
 
+[project.scripts]
+arenabots = "arenabots.cli:main"
+
 [tool.setuptools.packages.find]
 include = ["arenabots*"]
 
