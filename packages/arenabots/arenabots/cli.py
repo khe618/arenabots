@@ -52,7 +52,7 @@ def _seeds(args, env) -> list[int]:
     n = args.seeds if args.seeds is not None else env.config.series_len
     if n < 1:
         raise CliError("--seeds must be at least 1")
-    return list(range(n))
+    return list(range(args.seed_start, args.seed_start + n))
 
 
 def _health(o) -> list | None:
@@ -152,9 +152,15 @@ def cmd_eval(args) -> int:
     bot = _bot(args.bot, env)
     if args.seeds < 1:
         raise CliError("--seeds must be at least 1")
-    seeds = list(range(args.seeds))
+    seeds = list(range(args.seed_start, args.seed_start + args.seeds))
+    houses = list(env.house_bots)
+    if args.house:
+        unknown = [h for h in args.house if h not in env.house_bots]
+        if unknown:
+            raise CliError(f"unknown house bot(s) {', '.join(unknown)}; available: {', '.join(houses)}")
+        houses = [h for h in houses if h in args.house]
     results = {}
-    for name in env.house_bots:
+    for name in houses:
         outs = run_series(env, [bot, _bot(f"house:{name}", env)], seeds, out_dir=None,
                           names=(args.bot, f"house:{name}"))
         t = _tally(outs)
@@ -243,6 +249,23 @@ def cmd_view(args) -> int:
     return 0
 
 
+QUICKSTART = Path(__file__).resolve().parent / "QUICKSTART.md"
+
+
+def cmd_guide(args) -> int:
+    if args.env is None:
+        path, env_name = QUICKSTART, None
+    else:
+        env = _env(args.env)
+        env_name = env.name
+        if not env.guide or not Path(env.guide).is_file():
+            raise CliError(f"environment {env.name!r} ships no guide")
+        path = Path(env.guide)
+    text = path.read_text(encoding="utf-8")
+    _emit(args, {"ok": True, "env": env_name, "path": str(path), "text": text}, text)
+    return 0
+
+
 # ---------------------------------------------------------------- entry
 
 def build_parser() -> argparse.ArgumentParser:
@@ -257,6 +280,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--env", required=True, help="environment name (see `arenabots envs`)")
         return sp
 
+    sp = add("guide", cmd_guide, "print the quickstart, or an environment's guide with --env", env=False)
+    sp.add_argument("--env", default=None, help="print this environment's guide instead")
     add("envs", cmd_envs, "list installed environments", env=False)
     sp = add("new", cmd_new, "create a bot directory from a template")
     sp.add_argument("dir")
@@ -267,10 +292,14 @@ def build_parser() -> argparse.ArgumentParser:
     g = sp.add_mutually_exclusive_group()
     g.add_argument("--seeds", type=int, default=None, help="number of matches (seeds 0..N-1)")
     g.add_argument("--seed", type=int, default=None, help="a single match with this seed")
+    sp.add_argument("--seed-start", type=int, default=0, help="first seed of --seeds (default 0)")
     sp.add_argument("--out", default=None, help="output directory (default runs/<timestamp>)")
     sp = add("eval", cmd_eval, "run a series against every house bot")
     sp.add_argument("bot")
     sp.add_argument("--seeds", type=int, default=10)
+    sp.add_argument("--seed-start", type=int, default=0, help="first seed (default 0)")
+    sp.add_argument("--house", action="append", default=None,
+                    help="only this house bot (repeatable; default: all)")
     sp = add("check", cmd_check, "static checks, then one match against a house bot")
     sp.add_argument("bot")
     sp = add("view", cmd_view, "watch a replay in the browser (serves on 127.0.0.1)", env=False)

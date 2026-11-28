@@ -176,3 +176,17 @@ def test_view_bad_file(tmp_path):
     assert p.returncode == 1 and js(p)["ok"] is False
     p = cli("view", str(tmp_path / "missing.json.gz"), "--no-open", "--json")
     assert p.returncode == 1 and js(p)["ok"] is False
+
+
+def test_seed_start_and_eval_house_filter(tmp_path):
+    p = cli("run", "house:random", "house:random", "--env", "tanks", "--seeds", "2",
+            "--seed-start", "5", "--out", str(tmp_path / "o"), "--json")
+    assert p.returncode == 0, p.stderr
+    assert js(p)["seeds"] == [5, 6]
+    p = cli("eval", "house:random", "--env", "tanks", "--seeds", "1", "--seed-start", "3",
+            "--house", "heuristic", "--json")
+    assert p.returncode == 0, p.stderr
+    out = js(p)
+    assert out["seeds"] == [3] and set(out["results"]) == {"heuristic"}
+    p = cli("eval", "house:random", "--env", "tanks", "--seeds", "1", "--house", "nope", "--json")
+    assert p.returncode == 1 and "nope" in js(p)["error"]

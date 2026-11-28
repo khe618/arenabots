@@ -43,7 +43,7 @@ The environment's constants are duplicated below (bots cannot import the env pac
 """
 import math
 
-# --- copied from arenabots_tanks.params (keep in sync) ---------------------------------
+# --- the environment's settings (see `arenabots guide --env tanks`) -------------------
 DT = 1.0 / 20  # control step, s
 MUZZLE_SPEED = 14.0  # m/s
 SENSOR_DELAY_S = 2 * DT  # readings are this old

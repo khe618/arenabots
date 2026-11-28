@@ -16,7 +16,7 @@ arenabots = "arenabots.cli:main"
 include = ["arenabots*"]
 
 [tool.setuptools.package-data]
-arenabots = ["viewer/**"]
+arenabots = ["viewer/**", "QUICKSTART.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
