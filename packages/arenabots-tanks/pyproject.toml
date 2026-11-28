@@ -9,6 +9,10 @@ description = "Arenabots environment 1: 1v1 wheeled tanks with turrets in MuJoCo
 requires-python = ">=3.10"
 dependencies = ["arenabots", "numpy", "mujoco>=4.0.1", "gymnasium>=1.0"]
 
+[project.optional-dependencies]
+# training only (the PPO example); bots themselves may import only stdlib/numpy/onnxruntime
+train = ["stable-baselines3>=2.3", "torch"]
+
 [project.entry-points."arenabots.envs"]
 tanks = "arenabots_tanks:ENV"
 

@@ -50,3 +50,45 @@ difference is A minus B at the end; bot time is the referee's wall-clock per mat
 - Next candidates if matches feel too short (mean ~28 s): `DAMAGE` 8, or more noise /
   a narrower cone so tracking matters more. If they feel too static: a faster top speed
   (keep the muzzle clearance > `TOP_SPEED * TIMESTEP`).
+
+## PPO reference run (Task 10 success bar)
+
+Bar (plan Task 10 / spec §12): a CPU run of at most ~60 min whose bot beats
+`house:random` in >= 80% of `arenabots eval --seeds 20` and passes `check`.
+Measured 2026-11-26 to 2026-11-28 on the dev laptop (Windows 11, 20 logical cores,
+16 GB RAM, Python 3.12, torch 2.15 CPU, SB3 2.9.2), 4 worker processes.
+
+Recipe (two stages; the second resumes the first's `model.zip`):
+
+```
+python -m arenabots_tanks.train_ppo --steps 6000000 --out runs/ppo --envs 4 --opponents random \
+    --approach-bonus 0.05 --aim-bonus 0.001 --ent-coef 0.005
+python -m arenabots_tanks.train_ppo --resume runs/ppo/model.zip --steps 2000000 --out runs/ppo --envs 4 \
+    --opponents random --approach-bonus 0.05 --aim-bonus 0.001 --blind-fire-cost 0.002 --ent-coef 0 --lr 1e-4
+```
+
+| Stage | Steps (total) | Wall time | vs random (20 seeds) | vs heuristic | Shots / match | Accuracy | KOs |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 (best ckpt, 3.5M) | 3.5M | 23 min | 15W 5D 0L | 0W 1D 19L | 39 | 10% | 2 |
+| 1 (end) | 6.0M | 40 min | 14W 6D 0L | 0W 0D 20L | | | |
+| 2 | 7.0M | 47 min | 14W 4D 2L | 0W 1D 19L | | | |
+| **2 (passes)** | **8.0M** | **53 min** | **16W 4D 0L (80%)** | 0W 0D 20L | 29 | 14% | 4 |
+| 2 | 9.0M | 60 min | 15W 5D 0L | 0W 0D 20L | | | |
+
+- The 8.0M policy passes `arenabots check` using 0.10 s of the 1.2 s match budget (8%);
+  mean bot time over the 20 matches 0.19 s, max 0.27 s (mostly pipe overhead).
+- **It meets the bar only just, and with selection:** the passing checkpoint was chosen
+  from seven by its score on these same 20 seeds; its neighbours score 14 and 15. Treat
+  the PPO path as "works, beats random reliably without losing, barely clears 80%", not as
+  a strong bot. No PPO checkpoint beat `house:heuristic`.
+- Why the shaping: without it (earlier runs, 1.5-2.5M steps) the policy learned to sit
+  still and fire constantly, winning only when the random bot wandered into its cone (20-50%).
+  `--approach-bonus` / `--aim-bonus` taught it to drive toward and track the enemy; stage 1
+  then held the trigger all match (~51 shots, heat-starved when the enemy appeared), which
+  `--blind-fire-cost` fixed in stage 2.
+- Memory: each SubprocVecEnv worker holds ~0.8-1.1 GB of commit; on this 16 GB laptop with
+  a browser open, 4 workers was the most that ran reliably.
+- Draws are the remaining failure: 0-0 or 10-10 time-outs where the bot never lands more
+  hits than the random bot. Next candidates: train against `random,heuristic`, a larger
+  network, or a recurrent/frame-stacked policy (the sensor is a 30-degree cone, so memory
+  of where the enemy was matters).
