@@ -180,3 +180,30 @@ def test_blind_fire_cost_charges_only_unseen_fire():
     held, _ = total(0.0, -1.0)
     held_charged, _ = total(0.01, -1.0)
     assert held == held_charged
+
+
+def test_dir_opponent_runs_in_its_own_directory(tmp_path, monkeypatch):
+    # Like the referee: the bot's directory is the working directory and on sys.path,
+    # at load time and on every later call.
+    bot = tmp_path / "bot"
+    bot.mkdir()
+    (bot / "weights.txt").write_text("0.5")
+    (bot / "helper.py").write_text("SPEED = 0.25\n")
+    (bot / "agent.py").write_text(
+        "class Agent:\n"
+        "    def __init__(self):\n"
+        "        import helper\n"
+        "        self.speed = helper.SPEED\n"
+        "    def reset(self, info):\n"
+        "        self.w = float(open('weights.txt').read())\n"
+        "    def act(self, obs):\n"
+        "        return [self.speed, float(open('weights.txt').read()), 0.0, 0.0]\n")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    env = TanksGymEnv(opponent=str(bot), seed=0)
+    env.reset()
+    _, opp = env._opponents[0]
+    assert opp.act({}) == [0.25, 0.5, 0.0, 0.0]
+    import os
+    assert os.getcwd() == str(elsewhere)  # restored after each call

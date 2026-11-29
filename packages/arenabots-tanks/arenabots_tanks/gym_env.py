@@ -32,8 +32,11 @@ env_version, config, action_size) and never the seed.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import itertools
+import os
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Callable
@@ -63,15 +66,51 @@ def flatten_obs(obs: dict) -> np.ndarray:
     return out
 
 
+@contextlib.contextmanager
+def _in_bot_dir(bot_dir: str):
+    """Run with the bot's directory as cwd and first on sys.path, as the referee runs it."""
+    old_cwd = os.getcwd()
+    sys.path.insert(0, bot_dir)
+    os.chdir(bot_dir)
+    try:
+        yield
+    finally:
+        os.chdir(old_cwd)
+        try:
+            sys.path.remove(bot_dir)
+        except ValueError:
+            pass
+
+
+class _DirBot:
+    """A bot loaded from a directory; every call runs inside that directory."""
+
+    def __init__(self, bot_dir: str, agent: Any):
+        self.bot_dir, self.agent = bot_dir, agent
+
+    def reset(self, info: dict) -> None:
+        with _in_bot_dir(self.bot_dir):
+            self.agent.reset(info)
+
+    def act(self, obs: dict):
+        with _in_bot_dir(self.bot_dir):
+            return self.agent.act(obs)
+
+
 def load_agent(bot_dir: str | Path):
-    """Import <bot_dir>/agent.py under a unique module name and return a new Agent()."""
+    """Import <bot_dir>/agent.py under a unique module name and return its Agent(),
+    wrapped so loading and every reset/act run in the bot's directory with it on
+    sys.path (relative file reads and sibling imports work as under the referee)."""
+    bot_dir = os.path.abspath(bot_dir)
     path = Path(bot_dir) / "agent.py"
     if not path.is_file():
         raise FileNotFoundError(f"no agent.py in {bot_dir}")
     spec = importlib.util.spec_from_file_location(f"_arenabots_opponent_{next(_counter)}", path)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.Agent()
+    with _in_bot_dir(bot_dir):
+        spec.loader.exec_module(mod)
+        agent = mod.Agent()
+    return _DirBot(bot_dir, agent)
 
 
 class _CallableBot:
