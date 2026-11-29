@@ -207,3 +207,33 @@ def test_dir_opponent_runs_in_its_own_directory(tmp_path, monkeypatch):
     assert opp.act({}) == [0.25, 0.5, 0.0, 0.0]
     import os
     assert os.getcwd() == str(elsewhere)  # restored after each call
+
+
+def _write_bot(d, speed):
+    d.mkdir()
+    (d / "helper.py").write_text(f"SPEED = {speed}\n")
+    (d / "agent.py").write_text(
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "import helper\n"
+        "@dataclass\n"
+        "class Cfg:\n"
+        "    speed: float\n"
+        "class Agent:\n"
+        "    def reset(self, info):\n"
+        "        pass\n"
+        "    def act(self, obs):\n"
+        "        import helper as h  # a lazy import must see this bot's own module\n"
+        "        return [Cfg(helper.SPEED).speed, h.SPEED, 0.0, 0.0]\n")
+
+
+def test_dir_opponents_keep_their_own_sibling_modules(tmp_path):
+    _write_bot(tmp_path / "a", 0.25)
+    _write_bot(tmp_path / "b", 0.75)
+    import sys
+    env = TanksGymEnv(opponent=[str(tmp_path / "a"), str(tmp_path / "b")], seed=0)
+    (_, a), (_, b) = env._opponents
+    assert a.act({}) == [0.25, 0.25, 0.0, 0.0]
+    assert b.act({}) == [0.75, 0.75, 0.0, 0.0]
+    assert a.act({}) == [0.25, 0.25, 0.0, 0.0]
+    assert "helper" not in sys.modules  # bot-local modules do not leak out

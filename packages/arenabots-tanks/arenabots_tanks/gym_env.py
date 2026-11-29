@@ -66,34 +66,60 @@ def flatten_obs(obs: dict) -> np.ndarray:
     return out
 
 
-@contextlib.contextmanager
-def _in_bot_dir(bot_dir: str):
-    """Run with the bot's directory as cwd and first on sys.path, as the referee runs it."""
-    old_cwd = os.getcwd()
-    sys.path.insert(0, bot_dir)
-    os.chdir(bot_dir)
-    try:
-        yield
-    finally:
-        os.chdir(old_cwd)
+def _is_under(module: Any, root: str) -> bool:
+    f = getattr(module, "__file__", None)
+    if not f:
+        return False
+    f = os.path.normcase(os.path.abspath(f))
+    return f.startswith(os.path.normcase(root) + os.sep)
+
+
+class _BotContext:
+    """The bot's directory as cwd and first on sys.path, as the referee runs it, plus a
+    private module cache: modules imported from the bot directory (a sibling
+    `helper.py`, say) live only in this bot's cache, so two bots with same-named
+    files never share a module and nothing bot-local stays in sys.modules."""
+
+    def __init__(self, bot_dir: str):
+        self.bot_dir = bot_dir
+        self.modules: dict[str, Any] = {}
+
+    @contextlib.contextmanager
+    def active(self):
+        old_cwd = os.getcwd()
+        shadowed = {name: sys.modules[name] for name in self.modules if name in sys.modules}
+        sys.modules.update(self.modules)
+        before = set(sys.modules)
+        sys.path.insert(0, self.bot_dir)
+        os.chdir(self.bot_dir)
         try:
-            sys.path.remove(bot_dir)
-        except ValueError:
-            pass
+            yield
+        finally:
+            os.chdir(old_cwd)
+            try:
+                sys.path.remove(self.bot_dir)
+            except ValueError:
+                pass
+            for name in set(sys.modules) - before:  # usually empty after loading
+                if _is_under(sys.modules[name], self.bot_dir):
+                    self.modules[name] = sys.modules[name]
+            for name in self.modules:
+                sys.modules.pop(name, None)
+            sys.modules.update(shadowed)
 
 
 class _DirBot:
-    """A bot loaded from a directory; every call runs inside that directory."""
+    """A bot loaded from a directory; every call runs inside its context."""
 
-    def __init__(self, bot_dir: str, agent: Any):
-        self.bot_dir, self.agent = bot_dir, agent
+    def __init__(self, ctx: _BotContext, agent: Any):
+        self.ctx, self.agent = ctx, agent
 
     def reset(self, info: dict) -> None:
-        with _in_bot_dir(self.bot_dir):
+        with self.ctx.active():
             self.agent.reset(info)
 
     def act(self, obs: dict):
-        with _in_bot_dir(self.bot_dir):
+        with self.ctx.active():
             return self.agent.act(obs)
 
 
@@ -107,10 +133,12 @@ def load_agent(bot_dir: str | Path):
         raise FileNotFoundError(f"no agent.py in {bot_dir}")
     spec = importlib.util.spec_from_file_location(f"_arenabots_opponent_{next(_counter)}", path)
     mod = importlib.util.module_from_spec(spec)
-    with _in_bot_dir(bot_dir):
+    ctx = _BotContext(bot_dir)
+    with ctx.active():
+        sys.modules[spec.name] = mod  # registered first, as bot_host does (dataclasses need it)
         spec.loader.exec_module(mod)
         agent = mod.Agent()
-    return _DirBot(bot_dir, agent)
+    return _DirBot(ctx, agent)
 
 
 class _CallableBot:
