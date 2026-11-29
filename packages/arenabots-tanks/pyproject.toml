@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arenabots-tanks"
+version = "0.1.0"
+description = "Arenabots environment 1: 1v1 wheeled tanks with turrets in MuJoCo"
+requires-python = ">=3.10"
+dependencies = ["arenabots", "numpy", "mujoco>=4.0.1", "gymnasium>=1.0"]
+
+[project.optional-dependencies]
+# training only (the PPO example); bots themselves may import only stdlib/numpy/onnxruntime
+train = ["stable-baselines3>=2.3", "torch"]
+
+[project.entry-points."arenabots.envs"]
+tanks = "arenabots_tanks:ENV"
+
+[tool.setuptools.packages.find]
+include = ["arenabots_tanks*"]
+
+[tool.setuptools.package-data]
+arenabots_tanks = ["viewer/*.js", "GUIDE.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]
