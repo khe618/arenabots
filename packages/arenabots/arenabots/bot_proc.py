@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
@@ -71,6 +72,8 @@ class BotProcess:
                 encoding="utf-8",
                 env=env,
                 cwd=str(self.bot_dir),  # keeps the referee's cwd off the bot's sys.path
+                # Its own process group on POSIX, so _kill takes any children with it.
+                start_new_session=os.name != "nt",
             )
         except BaseException:
             if log_file is not None:
@@ -279,6 +282,21 @@ class BotProcess:
         return self.collect(step, hard_limit_s)
 
     def _kill(self) -> None:
+        """Kill the host and anything it started. On POSIX the whole process group goes,
+        even after the host itself exited; on Windows the tree is found through the live
+        host, so a child of a host that already exited is left (close() still returns)."""
+        alive = self._proc.poll() is None
+        if os.name != "nt":
+            try:
+                os.killpg(self._proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        elif alive:
+            try:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(self._proc.pid)],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
         if self._proc.poll() is None:
             try:
                 self._proc.kill()
@@ -302,15 +320,18 @@ class BotProcess:
                 pass
         self._kill()  # a writer blocked on a full pipe now fails and exits
         self._wq.put(None)
-        self._writer.join(timeout=2)
-        for stream in (self._proc.stdin, self._proc.stdout, self._proc.stderr):
-            try:
-                if stream:
+        # Join each pipe's thread before closing its stream: closing a stream while its
+        # thread is blocked reading waits on the stream's lock, and a surviving child of
+        # the bot can hold a pipe open indefinitely. A stream whose thread is still
+        # blocked is left open; its daemon thread ends when the last writer goes away.
+        streams = [self._proc.stdin, self._proc.stdout, self._proc.stderr]
+        for t, stream in zip(self._threads, streams):
+            t.join(timeout=1)
+            if stream and not t.is_alive():
+                try:
                     stream.close()
-            except (OSError, ValueError):
-                pass
-        for t in self._threads:
-            t.join(timeout=2)
+                except (OSError, ValueError):
+                    pass
 
     def __enter__(self) -> "BotProcess":
         return self

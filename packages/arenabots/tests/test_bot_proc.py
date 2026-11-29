@@ -264,3 +264,42 @@ def test_time_spent_not_draining_stdin_is_charged():
         charged = sum(bot.act(i, obs, 0.05)[1] for i in range(20))
         wall = time.perf_counter() - t0
         assert charged >= 0.6 * wall and charged >= 18 * 0.03, (charged, wall)
+
+
+def _child_pid(log):
+    import re
+    for _ in range(50):
+        m = re.search(r"child pid (\d+)", log.read_text(encoding="utf-8", errors="replace"))
+        if m:
+            return int(m.group(1))
+        time.sleep(0.1)
+    raise AssertionError("bot never logged its child's pid")
+
+
+def test_close_is_bounded_when_a_child_holds_the_pipes(tmp_path):
+    log = tmp_path / "bot.log"
+    bot = BotProcess(BOTS / "spawner", log)
+    assert bot.start_and_reset(INFO, 5.0)
+    child = _child_pid(log)
+    t = time.perf_counter()
+    bot.close()  # the host exits on bye; its child would hold the stderr pipe for 8 s
+    assert time.perf_counter() - t < 3.0
+    assert not pid_exists(bot._proc.pid)
+    if os.name != "nt":
+        assert not pid_exists(child)  # the whole process group is killed
+    elif pid_exists(child):
+        os.kill(child, 9)
+
+
+def test_kill_takes_the_bots_children_with_it(tmp_path):
+    log = tmp_path / "bot.log"
+    bot = BotProcess(BOTS / "spawner", log)
+    assert bot.start_and_reset(INFO, 5.0)
+    child = _child_pid(log)
+    bot._kill()  # what a hang, spoof or forfeit triggers while the host is alive
+    for _ in range(30):
+        if not pid_exists(child):
+            break
+        time.sleep(0.1)
+    assert not pid_exists(child)
+    bot.close()
