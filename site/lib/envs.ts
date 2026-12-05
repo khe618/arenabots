@@ -5,7 +5,6 @@ export type EnvInfo = {
   title: string;
   version: string;
   replay_schema: string;
-  // e.g. "0.1.0"
   config: Record<string, unknown>;
   guide_md: string;
   house_bots: string[];

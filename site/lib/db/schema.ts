@@ -1,5 +1,5 @@
 import {
-  boolean, integer, jsonb, pgEnum, pgTable, real, text, timestamp, unique, uuid, bigint,
+  index, boolean, integer, jsonb, pgEnum, pgTable, real, text, timestamp, unique, uuid, bigint,
 } from "drizzle-orm/pg-core";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
@@ -65,7 +65,7 @@ export const botVersions = pgTable("bot_versions", {
   draws: integer("draws").notNull().default(0),
   losses: integer("losses").notNull().default(0),
   createdAt: createdAt(),
-});
+}, (t) => [unique("bot_versions_bot_number_unique").on(t.botId, t.number)]);
 
 export const series = pgTable("series", {
   id: id(),
@@ -134,7 +134,7 @@ export const jobs = pgTable("jobs", {
   runId: uuid("run_id").references(() => runs.id),
   error: text("error"),
   createdAt: createdAt(),
-});
+}, (t) => [index("jobs_claim_idx").on(t.state, t.priority, t.createdAt)]);
 
 export const budgetMonths = pgTable("budget_months", {
   month: text("month").primaryKey(), // 'YYYY-MM'

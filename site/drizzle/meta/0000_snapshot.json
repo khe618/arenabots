@@ -1,5 +1,5 @@
 {
-  "id": "4da4f35c-ab5c-4114-95e8-512a60bd2169",
+  "id": "1282de0b-b0f9-46a4-bd68-eb856a0548d5",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -213,7 +213,16 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
+      "uniqueConstraints": {
+        "bot_versions_bot_number_unique": {
+          "name": "bot_versions_bot_number_unique",
+          "nullsNotDistinct": false,
+          "columns": [
+            "bot_id",
+            "number"
+          ]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false
@@ -470,7 +479,35 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "jobs_claim_idx": {
+          "name": "jobs_claim_idx",
+          "columns": [
+            {
+              "expression": "state",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "priority",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {
         "jobs_run_id_runs_id_fk": {
           "name": "jobs_run_id_runs_id_fk",

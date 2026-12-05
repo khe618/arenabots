@@ -30,7 +30,8 @@ CREATE TABLE "bot_versions" (
 	"wins" integer DEFAULT 0 NOT NULL,
 	"draws" integer DEFAULT 0 NOT NULL,
 	"losses" integer DEFAULT 0 NOT NULL,
-	"created_at" timestamp with time zone DEFAULT now() NOT NULL
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	CONSTRAINT "bot_versions_bot_number_unique" UNIQUE("bot_id","number")
 );
 --> statement-breakpoint
 CREATE TABLE "bots" (
@@ -149,4 +150,5 @@ ALTER TABLE "matches" ADD CONSTRAINT "matches_version_b_bot_versions_id_fk" FORE
 ALTER TABLE "rating_events" ADD CONSTRAINT "rating_events_version_id_bot_versions_id_fk" FOREIGN KEY ("version_id") REFERENCES "public"."bot_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "rating_events" ADD CONSTRAINT "rating_events_match_id_matches_id_fk" FOREIGN KEY ("match_id") REFERENCES "public"."matches"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "series" ADD CONSTRAINT "series_version_a_bot_versions_id_fk" FOREIGN KEY ("version_a") REFERENCES "public"."bot_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "series" ADD CONSTRAINT "series_version_b_bot_versions_id_fk" FOREIGN KEY ("version_b") REFERENCES "public"."bot_versions"("id") ON DELETE no action ON UPDATE no action;
+ALTER TABLE "series" ADD CONSTRAINT "series_version_b_bot_versions_id_fk" FOREIGN KEY ("version_b") REFERENCES "public"."bot_versions"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "jobs_claim_idx" ON "jobs" USING btree ("state","priority","created_at");
