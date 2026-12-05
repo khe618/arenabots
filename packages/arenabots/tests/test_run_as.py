@@ -1,6 +1,7 @@
 import os
 import shutil
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 
@@ -41,6 +42,19 @@ def test_default_limits_shape():
     assert DEFAULT_LIMITS == {"as": 2 << 30, "nproc": 64, "fsize": 64 << 20, "nofile": 256}
 
 
+@pytest.fixture
+def open_tmp():
+    """A 0755 dir directly under /tmp: pytest's own tmp_path ancestors are 0700 when run as root,
+    so another user could not reach it. The log is opened by the (root) parent, so nobody needs no
+    write access."""
+    d = Path(tempfile.mkdtemp(dir="/tmp" if os.name != "nt" else None))
+    os.chmod(d, 0o755)
+    try:
+        yield d
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _others_can_traverse(path: str) -> bool:
     """Heuristic: every directory on the way to `path` has o+x (and the leaf o+r)."""
     p = Path(path).resolve()
@@ -61,7 +75,8 @@ def _copy_bot(src: Path, dst: Path) -> Path:
 
 
 @pytest.mark.skipif(not _nobody(), reason="needs root and a user named nobody")
-def test_run_as_and_limits_posix(tmp_path):
+def test_run_as_and_limits_posix(open_tmp):
+    tmp_path = open_tmp
     import pwd
 
     import arenabots
@@ -78,11 +93,9 @@ def test_run_as_and_limits_posix(tmp_path):
             def act(self, obs):
                 return [0.5]
     """)
-    os.chmod(tmp_path, 0o755)
     os.chmod(bot_dir, 0o755)
     os.chmod(bot_dir / "agent.py", 0o644)
     log = tmp_path / "bot.log"
-    os.chmod(tmp_path, 0o777)  # nobody must be able to write the log
     with BotProcess(bot_dir, log, run_as="nobody", limits=DEFAULT_LIMITS) as bot:
         assert bot.start_and_reset(INFO, 10.0)
         action, _ = bot.act(0, {"t": 0}, 5.0)
@@ -95,7 +108,8 @@ def test_run_as_and_limits_posix(tmp_path):
 
 
 @posix_only
-def test_limits_applied_posix(tmp_path):
+def test_limits_applied_posix(open_tmp):
+    tmp_path = open_tmp
     # root is exempt from RLIMIT_NPROC, so as root the bot must run as an unprivileged user
     run_as = None
     if os.geteuid() == 0:
@@ -120,7 +134,6 @@ def test_limits_applied_posix(tmp_path):
     """)
     log = tmp_path / "bot.log"
     if run_as:
-        os.chmod(tmp_path, 0o777)
         os.chmod(bot_dir, 0o755)
         os.chmod(bot_dir / "agent.py", 0o644)
     with BotProcess(bot_dir, log, run_as=run_as, limits={"nproc": 1}) as bot:
