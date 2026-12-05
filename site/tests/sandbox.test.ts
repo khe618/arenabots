@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { QuotaError } from "@/lib/runner/driver";
+import { describe, expect, it, vi } from "vitest";
+import { QuotaError, StaleSnapshotError } from "@/lib/runner/driver";
 import { HARNESS_ARGS, SANDBOX_PYTHON, isQuotaError, sandboxDriver, type CreateSandbox, type SandboxCreateParams, type SandboxHandle } from "@/lib/runner/sandbox";
 
 type Cmd = { cmd: string; args?: string[]; sudo?: boolean };
@@ -17,6 +17,7 @@ function fakeSdk(opts: {
   createError?: unknown;
   createDelayMs?: number;
   getCpu?: number;
+  getCpuHangs?: boolean;
   cpu?: number | undefined;
   collected?: Record<string, string>;
 } = {}) {
@@ -46,6 +47,7 @@ function fakeSdk(opts: {
         return done(0);
       },
       async getCpu() {
+        if (opts.getCpuHangs) await new Promise(() => {});
         return opts.getCpu;
       },
       async stop() {
@@ -120,6 +122,32 @@ describe("sandboxDriver", () => {
     const { create } = fakeSdk({ cpu: undefined, getCpu: 777 });
     const out = await sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60);
     expect(out.cpuMs).toBe(777);
+  });
+
+  it("falls back to wall time x 3 when the CPU lookup hangs", async () => {
+    const { create } = fakeSdk({ cpu: undefined, getCpuHangs: true });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    let now = 0;
+    const clock = () => (now += 1000);
+    const out = await sandboxDriver({ create, snapshotId: "s", log: () => {}, clock, cpuLookupMs: 20 }).run(files(), 60);
+    expect(out.cpuMs).toBeGreaterThan(0);
+    expect(out.cpuMs % 3).toBe(0);
+    expect(err.mock.calls.some((c) => String(c[0]).includes("CPU lookup failed"))).toBe(true);
+    err.mockRestore();
+  });
+
+  it("surfaces an env-version refusal (exit 3) as StaleSnapshotError", async () => {
+    const { create, calls } = fakeSdk({ harnessExit: 3, harnessStderr: "ladder job refused: env_version mismatch" });
+    await expect(sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60)).rejects.toBeInstanceOf(StaleSnapshotError);
+    expect(calls.stopped).toBe(1);
+  });
+
+  it("still reads results.json after an unsafe-sandbox stop (exit 4)", async () => {
+    const { create } = fakeSdk({ harnessExit: 4, harnessStderr: "sandbox unsafe" });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const out = await sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60);
+    expect(out.results).toEqual(RESULTS);
+    err.mockRestore();
   });
 
   it("stops a sandbox whose creation finishes after the driver timed out", async () => {

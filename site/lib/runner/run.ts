@@ -1,4 +1,4 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { bots, botVersions, jobs, runs, series, users } from "@/lib/db/schema";
@@ -7,7 +7,7 @@ import { canRun, markSpent, reserve, trueUp } from "@/lib/budget";
 import { envs, getEnv } from "@/lib/envs";
 import { backgroundPairs, placementOpponents } from "@/lib/matchmaking";
 import { BACKGROUND_MATCHES, claimJobs, enqueueBackground, FAIL_REASON, MAX_ATTEMPTS, startRun, type Job, type JobKind } from "@/lib/queue";
-import { QuotaError, type Driver } from "./driver";
+import { driverTimeoutMs, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "./driver";
 import { recordResults, type PlannedItem, type PlannedSeries, type RunPlan } from "./record";
 
 /** Seconds of play per run; the harness stops starting series after this. */
@@ -22,10 +22,16 @@ export const RUN_MAX_MATCHES = BACKGROUND_SERIES_PER_RUN * BACKGROUND_MATCHES;
 /** Background pairs enqueued per env when the queue runs dry. */
 export const BACKGROUND_REFILL = 20;
 
-/** CPU ms reserved for a run of `matches` matches: (20 s startup + 3 s per match) x 3 CPUs. */
-export function reservationMs(matchCount: number): number {
-  return (20 + 3 * matchCount) * 3 * 1000;
+/**
+ * CPU ms reserved for one driver call with a `timeBoxS` play box: the most it can use, every vCPU
+ * busy until the driver's hard timeout. trueUp replaces it with the measured figure.
+ */
+export function reservationMs(timeBoxS: number): number {
+  return driverTimeoutMs(timeBoxS) * SANDBOX_VCPUS;
 }
+
+/** failReason of a version whose stored zip no longer matches the sha256 it was submitted with. */
+export const CORRUPT_REASON = "upload corrupted; resubmit";
 
 export type RunOnceResult = { ran: boolean; more: boolean; error?: string };
 
@@ -46,7 +52,7 @@ async function refillBackground(db: Db, now: Date): Promise<void> {
   }
 }
 
-type VersionInfo = { id: string; number: number; blobPath: string | null; state: string; isHouse: boolean; houseRef: string | null; botName: string; login: string };
+type VersionInfo = { id: string; number: number; blobPath: string | null; sha256: string | null; state: string; isHouse: boolean; houseRef: string | null; botName: string; login: string };
 
 async function versionInfo(db: Db, ids: string[]): Promise<Map<string, VersionInfo>> {
   if (!ids.length) return new Map();
@@ -55,6 +61,7 @@ async function versionInfo(db: Db, ids: string[]): Promise<Map<string, VersionIn
       id: botVersions.id,
       number: botVersions.number,
       blobPath: botVersions.blobPath,
+      sha256: botVersions.sha256,
       state: botVersions.state,
       isHouse: bots.isHouse,
       houseRef: bots.houseRef,
@@ -138,12 +145,30 @@ async function buildPlan(db: Db, blob: BlobStore, runId: string, env: string, en
   }
   const vinfo = await versionInfo(db, [...ids]);
   const files = new Map<string, Uint8Array>();
+  const corrupt = new Set<string>();
   for (const v of vinfo.values()) {
     if (v.isHouse) continue;
     if (!v.blobPath) throw new Error(`version ${v.id} has no blob`);
     const stream = await blob.get(v.blobPath);
     if (!stream) throw new Error(`blob missing for version ${v.id}`);
-    files.set(`bots/${v.id}.zip`, await readAll(stream));
+    const data = await readAll(stream);
+    if (v.sha256 && createHash("sha256").update(data).digest("hex") !== v.sha256.toLowerCase()) corrupt.add(v.id);
+    else files.set(`bots/${v.id}.zip`, data);
+  }
+  if (corrupt.size) {
+    // The stored zip is not what was submitted: the version fails and nothing it is in is played.
+    await db.update(botVersions).set({ state: "failed", failReason: CORRUPT_REASON }).where(inArray(botVersions.id, [...corrupt]));
+    const involves = (it: PlannedItem) => (it.kind === "check" ? corrupt.has(it.versionId) : corrupt.has(it.versionA) || corrupt.has(it.versionB));
+    for (const job of [...playable]) {
+      const own = items.filter((it) => it.jobId === job.id);
+      const placed = job.kind === "placement" ? ((job.payload as Record<string, unknown>).versionId as string) : null;
+      if (!own.some(involves) && !(placed && corrupt.has(placed))) continue;
+      for (const it of own) items.splice(items.indexOf(it), 1);
+      playable.splice(playable.indexOf(job), 1);
+      // A placement that only drew a corrupt opponent goes back (uncharged) for fresh opponents.
+      if (placed && !corrupt.has(placed)) await releaseUnplayed(db, runId, [job]);
+      else await close(job, CORRUPT_REASON);
+    }
   }
   const v = (id: string) => vinfo.get(id)!;
   const job = {
@@ -157,13 +182,13 @@ async function buildPlan(db: Db, blob: BlobStore, runId: string, env: string, en
     ),
   };
   files.set("job.json", new TextEncoder().encode(JSON.stringify(job)));
-  const matchCount = items.reduce((s, it) => s + (it.kind === "check" ? 1 : it.seeds.length), 0);
   const plan: RunPlan = { runId, env, envVersion: info.version, replaySchema: info.replay_schema, items };
-  return { plan, files, matchCount, playable };
+  return { plan, files, playable };
 }
 
 /** Returns jobs claimed for an env this run had no time left to play: no attempt is charged. */
 async function releaseUnplayed(db: Db, runId: string, envJobs: Job[]): Promise<void> {
+  if (!envJobs.length) return;
   await db
     .update(jobs)
     .set({ state: "queued", claimedAt: null, runId: null, attempts: sql`greatest(${jobs.attempts} - 1, 0)` })
@@ -185,6 +210,19 @@ async function releaseJobs(db: Db, runId: string): Promise<void> {
     .update(jobs)
     .set({ state: "queued", claimedAt: null, runId: null })
     .where(and(eq(jobs.runId, runId), eq(jobs.state, "claimed")));
+}
+
+/** This run's jobs still in state `claimed`. */
+async function claimedBy(db: Db, runId: string): Promise<Job[]> {
+  return db.select().from(jobs).where(and(eq(jobs.runId, runId), eq(jobs.state, "claimed")));
+}
+
+/** Uploads replays of recorded matches in parallel; a failed upload is logged (the match page shows no replay). */
+async function uploadReplays(blob: BlobStore, uploads: { to: string; data: Uint8Array }[]): Promise<void> {
+  const settled = await Promise.allSettled(uploads.map((u) => blob.put(u.to, u.data)));
+  settled.forEach((r, i) => {
+    if (r.status === "rejected") console.error(`replay upload failed for ${uploads[i].to}:`, r.reason);
+  });
 }
 
 /**
@@ -214,6 +252,8 @@ export async function runOnce(
   let cpuMs = 0;
   let reserved = false;
   let sandboxId: string | null = null;
+  const pendingUploads: { to: string; data: Uint8Array }[] = [];
+  let failure: RunOnceResult | null = null;
   try {
     const claimed = await claimJobs(db, runId, { maxMatches: RUN_MAX_MATCHES, kinds: kinds.length === 2 ? undefined : kinds });
     if (!claimed.length) {
@@ -230,43 +270,48 @@ export async function runOnce(
         await releaseUnplayed(db, runId, envJobs);
         continue;
       }
-      const { plan, files, matchCount, playable } = await buildPlan(db, blob, runId, env, envJobs, Math.floor(boxS));
+      const box = Math.floor(boxS);
+      const { plan, files, playable } = await buildPlan(db, blob, runId, env, envJobs, box);
       if (!playable.length) continue;
       let results: unknown = { items: [] };
       let replays = new Map<string, Uint8Array>();
       if (plan.items.length) {
-        await reserve(db, runId, reservationMs(matchCount));
+        await reserve(db, runId, reservationMs(box));
         reserved = true;
-        const out = await driver.run(files, Math.floor(boxS));
+        const out = await driver.run(files, box);
         cpuMs += out.cpuMs;
         sandboxId ??= out.sandboxId;
         results = out.results;
         replays = out.replays;
       }
       const { uploads } = await recordResults(db, plan, playable, results, new Set(replays.keys()));
-      for (const u of uploads) {
-        try {
-          await blob.put(u.to, replays.get(u.from)!);
-        } catch (e) {
-          console.error(`replay upload failed for ${u.to}:`, e);
-        }
-      }
+      for (const u of uploads) pendingUploads.push({ to: u.to, data: replays.get(u.from)! });
     }
+    // The run is finished (and its budget trued up) before the replay uploads, which may be slow.
     if (reserved) await trueUp(db, runId, cpuMs);
     await db
       .update(runs)
       .set({ state: "done", finishedAt: sql`now()`, sandboxId, ...(reserved ? {} : { actualCpuMs: 0 }) })
       .where(eq(runs.id, runId));
   } catch (e) {
+    const stale = e instanceof StaleSnapshotError;
     if (e instanceof QuotaError) await markSpent(db, now);
     // The reservation is kept on a crash; the jobs go back for another attempt.
     await db.update(runs).set({ state: "crashed", finishedAt: sql`now()`, sandboxId }).where(eq(runs.id, runId));
-    await releaseJobs(db, runId);
-    // Full detail (harness stderr) goes to the server log; callers get one short line.
-    console.error(`run ${runId} crashed:`, e);
+    if (stale) {
+      // Not the jobs' fault: they go back uncharged, and nothing chains until the snapshot is rebuilt.
+      await releaseUnplayed(db, runId, await claimedBy(db, runId));
+      console.error(`run ${runId}: the runner snapshot is stale — rebuild it (npx tsx scripts/build-runner-snapshot.ts) and update RUNNER_SNAPSHOT_ID:`, e);
+    } else {
+      await releaseJobs(db, runId);
+      // Full detail (harness stderr) goes to the server log; callers get one short line.
+      console.error(`run ${runId} crashed:`, e);
+    }
     const msg = e instanceof Error ? e.message : String(e);
-    return { ran: true, more: false, error: msg.split("\n")[0].slice(0, 200) };
+    failure = { ran: true, more: false, error: (stale ? "runner snapshot is stale: " : "") + msg.split("\n")[0].slice(0, 200) };
   }
+  await uploadReplays(blob, pendingUploads);
+  if (failure) return failure;
   // Re-read the budget: this run's usage may have crossed a line.
   const still: JobKind[] = [];
   if (await canRun(db, "placement", now)) still.push("placement");

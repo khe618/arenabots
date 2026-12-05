@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
 import type { Db } from "@/lib/db";
@@ -8,9 +8,9 @@ import { envs } from "@/lib/envs";
 import { claimJobs, enqueueBackground, enqueuePlacement, startRun, MAX_ATTEMPTS, MAX_REQUEUES, FAIL_REASON } from "@/lib/queue";
 import { recordResults, type RunPlan } from "@/lib/runner/record";
 import { rateMatch, type Rating } from "@/lib/rating";
-import { randomUUID } from "node:crypto";
-import { DRIVER_MAX_MS, driverTimeoutMs, QuotaError, type Driver } from "@/lib/runner/driver";
-import { runOnce, reservationMs, TIME_BOX_S } from "@/lib/runner/run";
+import { createHash, randomUUID } from "node:crypto";
+import { DRIVER_MAX_MS, driverTimeoutMs, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "@/lib/runner/driver";
+import { CORRUPT_REASON, runOnce, reservationMs, TIME_BOX_S } from "@/lib/runner/run";
 import { seed } from "@/scripts/seed";
 
 const ENV = envs()[0];
@@ -18,7 +18,7 @@ const ENV = envs()[0];
 type JobItem = { id: string; kind: "check" | "series"; bot?: string; bots?: string[]; names?: string[]; seeds?: number[] };
 
 /** A driver that answers from job.json without running anything. */
-function fakeDriver(opts: { checkOk?: boolean; playSeries?: number; fail?: Error; onRun?: () => void } = {}) {
+function fakeDriver(opts: { checkOk?: boolean; playSeries?: number; fail?: Error; onRun?: () => void; errorIf?: (it: JobItem) => boolean } = {}) {
   const seen: { job: { env: string; env_version: string; items: JobItem[] }; files: string[]; timeBoxS: number }[] = [];
   const driver: Driver = {
     async run(files, timeBoxS) {
@@ -29,6 +29,7 @@ function fakeDriver(opts: { checkOk?: boolean; playSeries?: number; fail?: Error
       const replays = new Map<string, Uint8Array>();
       let played = 0;
       const items = (job.items as JobItem[]).map((it) => {
+        if (opts.errorIf?.(it)) return { id: it.id, kind: it.kind, status: "error", error: "RuntimeError: boom", ...(it.kind === "series" ? { matches: [] } : {}) };
         if (it.kind === "check") {
           const ok = opts.checkOk ?? true;
           return { id: it.id, kind: "check", status: "done", ok, problems: ok ? [] : ["agent.py: cannot parse"], report: { bot_time_s: 0.1, budget_fraction: 0.1, timeouts: 0, forfeit: false, reason: "ko", log_tail: null } };
@@ -70,7 +71,7 @@ describe("runner with a fake driver", () => {
   it("builds a job.json per the contract: check + 5 series of 2 seeds, house refs, names", async () => {
     const { db, blob, versionId } = await setup();
     const { driver, seen } = fakeDriver();
-    const r = await runOnce(db, blob, driver, new Date());
+    const r = await runOnce(db, blob, driver, new Date(), { clock: () => 0 });
     expect(r).toMatchObject({ ran: true, more: false });
     const { job, files } = seen[0];
     expect(job.env).toBe(ENV.name);
@@ -91,7 +92,7 @@ describe("runner with a fake driver", () => {
     const v = await version(db, versionId);
     expect(v).toMatchObject({ state: "active", games: 10, wins: 10, losses: 0 });
     const [run] = await db.select().from(runs);
-    expect(run).toMatchObject({ state: "done", actualCpuMs: 1234, reservedCpuMs: reservationMs(11) });
+    expect(run).toMatchObject({ state: "done", actualCpuMs: 1234, reservedCpuMs: reservationMs(TIME_BOX_S) });
     const [month] = await db.select().from(budgetMonths);
     expect(month).toMatchObject({ cpuMs: 1234, creations: 1 });
   });
@@ -131,13 +132,13 @@ describe("runner with a fake driver", () => {
   it("a driver error crashes the run and releases the job; after MAX_ATTEMPTS the placement fails", async () => {
     const { db, blob, versionId } = await setup();
     for (let i = 1; i <= MAX_ATTEMPTS; i++) {
-      const r = await runOnce(db, blob, fakeDriver({ fail: new Error("harness died") }).driver, new Date());
+      const r = await runOnce(db, blob, fakeDriver({ fail: new Error("harness died") }).driver, new Date(), { clock: () => 0 });
       expect(r.ran).toBe(true);
       expect(r.error).toMatch(/harness died/);
     }
     const rs = await db.select().from(runs);
     expect(rs.every((x) => x.state === "crashed")).toBe(true);
-    expect(rs[0].reservedCpuMs).toBe(reservationMs(11)); // reservation kept
+    expect(rs[0].reservedCpuMs).toBe(reservationMs(TIME_BOX_S)); // reservation kept
     const [j] = await db.select().from(jobs);
     expect(j).toMatchObject({ state: "failed", error: FAIL_REASON });
     const v = await version(db, versionId);
@@ -293,5 +294,135 @@ describe("runner with a fake driver", () => {
     expect(r.error!.length).toBeLessThanOrEqual(200);
     expect(r.error).not.toMatch(/\n/);
     expect(r.error).toMatch(/^ladder job exited with 1/);
+  });
+});
+
+describe("runner: failures that stay with their own job", () => {
+  /** Two active user bots with blobs and one background job between them. */
+  async function withBackground(db: Db, blob: ReturnType<typeof memoryBlobStore>) {
+    const ids: string[] = [];
+    for (const [login, gh] of [["dan", 21], ["eve", 22]] as const) {
+      const [u] = await db.insert(users).values({ githubId: gh, login }).returning();
+      const [b] = await db.insert(bots).values({ userId: u.id, env: ENV.name, name: login }).returning();
+      const [v] = await db.insert(botVersions).values({ botId: b.id, number: 1, blobPath: `bots/${login}.zip`, state: "active" }).returning();
+      await blob.put(`bots/${login}.zip`, new Uint8Array([80, 75, 5, 6, gh]));
+      ids.push(v.id);
+    }
+    await enqueueBackground(db, ENV.name, [ids[0], ids[1]]);
+    const [job] = await db.select().from(jobs).where(eq(jobs.kind, "background"));
+    return { ids, jobId: job.id };
+  }
+  const isPair = (ids: string[]) => (it: JobItem) => it.kind === "series" && ids.every((id) => it.bots!.includes(`bots/${id}.zip`));
+
+  it("an error item fails only the job that owns it; the run's other jobs record normally", async () => {
+    const { db, blob, versionId } = await setup();
+    const { ids, jobId } = await withBackground(db, blob);
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const r = await runOnce(db, blob, fakeDriver({ errorIf: isPair(ids) }).driver, new Date());
+    expect(r.error).toBeUndefined();
+    expect((await db.select().from(runs))[0].state).toBe("done");
+    expect(await version(db, versionId)).toMatchObject({ state: "active", games: 10 });
+    const bg = async () => (await db.select().from(jobs).where(eq(jobs.id, jobId)))[0];
+    expect(await bg()).toMatchObject({ state: "queued", attempts: 1, runId: null, claimedAt: null });
+    expect(await db.select().from(series).where(eq(series.kind, "background"))).toHaveLength(0);
+
+    for (let i = 2; i <= MAX_ATTEMPTS; i++) await runOnce(db, blob, fakeDriver({ errorIf: isPair(ids) }).driver, new Date());
+    expect(await bg()).toMatchObject({ state: "failed", error: FAIL_REASON, attempts: MAX_ATTEMPTS });
+    expect((await version(db, ids[0])).state).toBe("active"); // a background job never fails a version
+    err.mockRestore();
+  });
+
+  it("a placement series error keeps the other series and replays only the missing one", async () => {
+    const { db, blob, versionId } = await setup();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    let n = 0;
+    await runOnce(db, blob, fakeDriver({ errorIf: (it) => it.kind === "series" && n++ === 2 }).driver, new Date());
+    expect(await version(db, versionId)).toMatchObject({ state: "placing", games: 8 });
+    expect((await db.select().from(jobs))[0]).toMatchObject({ state: "queued", attempts: 1 });
+    const second = fakeDriver();
+    await runOnce(db, blob, second.driver, new Date());
+    expect(second.seen[0].job.items.map((i) => i.kind)).toEqual(["series"]);
+    expect(await version(db, versionId)).toMatchObject({ state: "active", games: 10 });
+    err.mockRestore();
+  });
+
+  it("a check error discards the placement's series and charges the attempt", async () => {
+    const { db, blob, versionId } = await setup();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await runOnce(db, blob, fakeDriver({ errorIf: (it) => it.kind === "check" }).driver, new Date());
+    expect(await version(db, versionId)).toMatchObject({ state: "placing", games: 0, checkReport: null });
+    expect(await db.select().from(matches)).toHaveLength(0);
+    expect((await db.select().from(jobs))[0]).toMatchObject({ state: "queued", attempts: 1 });
+    err.mockRestore();
+  });
+
+  it("reserves the driver's hard ceiling on every vCPU and trues up to the measured CPU", async () => {
+    const { db, blob } = await setup();
+    await runOnce(db, blob, fakeDriver().driver, new Date(), { clock: () => 0 });
+    const [run] = await db.select().from(runs);
+    expect(run.reservedCpuMs).toBe(driverTimeoutMs(TIME_BOX_S) * SANDBOX_VCPUS);
+    expect(run.actualCpuMs).toBe(1234);
+    expect((await db.select().from(budgetMonths))[0].cpuMs).toBe(1234);
+  });
+
+  it("a stale snapshot releases the jobs uncharged, crashes the run and does not chain", async () => {
+    const { db, blob, versionId } = await setup();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (let i = 0; i < MAX_ATTEMPTS + 1; i++) {
+      const r = await runOnce(db, blob, fakeDriver({ fail: new StaleSnapshotError("env_version mismatch") }).driver, new Date());
+      expect(r).toMatchObject({ ran: true, more: false });
+      expect(r.error).toMatch(/stale/);
+    }
+    expect((await db.select().from(jobs))[0]).toMatchObject({ state: "queued", attempts: 0, runId: null });
+    expect((await version(db, versionId)).state).toBe("placing");
+    expect((await db.select().from(runs)).every((x) => x.state === "crashed")).toBe(true);
+    expect(err.mock.calls.some((c) => /snapshot is stale/.test(String(c[0])))).toBe(true);
+    err.mockRestore();
+  });
+
+  it("a zip that does not match its sha256 fails its version and closes the jobs it is in, unplayed", async () => {
+    const { db, blob, versionId } = await setup();
+    const { ids, jobId } = await withBackground(db, blob);
+    await db.update(botVersions).set({ sha256: "0".repeat(64) }).where(eq(botVersions.id, versionId));
+    await db.update(botVersions).set({ sha256: "f".repeat(64) }).where(eq(botVersions.id, ids[1]));
+    // The good one matches: hashes are compared on the bytes actually fetched.
+    const good = createHash("sha256").update(new Uint8Array([80, 75, 5, 6, 21])).digest("hex");
+    await db.update(botVersions).set({ sha256: good }).where(eq(botVersions.id, ids[0]));
+    const { driver, seen } = fakeDriver();
+    await runOnce(db, blob, driver, new Date());
+    expect(seen).toHaveLength(0);
+    expect(await version(db, versionId)).toMatchObject({ state: "failed", failReason: CORRUPT_REASON });
+    expect(await version(db, ids[1])).toMatchObject({ state: "failed", failReason: CORRUPT_REASON });
+    expect((await version(db, ids[0])).state).toBe("active");
+    for (const j of await db.select().from(jobs)) expect(j).toMatchObject({ state: "done", error: CORRUPT_REASON });
+    expect(jobId).toBeTruthy();
+  });
+
+  it("finishes the run before uploading replays, uploads in parallel, and logs failed uploads", async () => {
+    const { db, blob } = await setup();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const states: string[] = [];
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const put = blob.put.bind(blob);
+    blob.put = async (path, body) => {
+      if (path.startsWith("replays/")) {
+        const nth = states.push("?") - 1;
+        states[nth] = (await db.select().from(runs))[0].state;
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 5));
+        inFlight--;
+        if (nth === 0) throw new Error("blob down");
+      }
+      return put(path, body);
+    };
+    const r = await runOnce(db, blob, fakeDriver().driver, new Date());
+    expect(r.error).toBeUndefined();
+    expect(states).toHaveLength(10);
+    expect(states.every((x) => x === "done")).toBe(true);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(err.mock.calls.some((c) => String(c[0]).startsWith("replay upload failed"))).toBe(true);
+    err.mockRestore();
   });
 });

@@ -37,8 +37,11 @@ const BUILD_TIMEOUT_MS = 30 * 60_000;
 const STAGE = "/tmp/arenabots-src";
 const SRC = "/opt/arenabots-src";
 const SKIP_DIRS = new Set(["__pycache__", ".venv", "out", ".pytest_cache", "build", "dist", "node_modules"]);
-/** Tests in the two POSIX files that may skip (they are Windows-only). */
-const ALLOWED_SKIPS = new Set(["test_run_as_rejected_on_windows"]);
+/**
+ * Tests in the two POSIX files that may skip: the Windows-only one, and the cgroup probe (cgroups
+ * are best effort; the build log says whether it passed, i.e. whether bots get per-bot cgroups).
+ */
+const ALLOWED_SKIPS = new Set(["test_run_as_rejected_on_windows", "test_bot_runs_in_its_cgroup"]);
 /** These must have run and passed as root. */
 const REQUIRED_PASSES = [
   "test_run_as_and_limits_posix",

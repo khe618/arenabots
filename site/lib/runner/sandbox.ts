@@ -1,4 +1,6 @@
-import { driverTimeoutMs, QuotaError, type Driver } from "./driver";
+import { driverTimeoutMs, HARNESS_EXIT, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "./driver";
+
+export { SANDBOX_VCPUS };
 
 /** The subset of `Sandbox.create` params the driver sends (@vercel/sandbox 5.2). */
 export type SandboxCreateParams = {
@@ -28,13 +30,14 @@ export interface SandboxHandle {
 
 export type CreateSandbox = (params: SandboxCreateParams) => Promise<SandboxHandle>;
 
-export const SANDBOX_VCPUS = 4;
 /** Sandbox lifetime past the play box: covers startup, the series in flight, and reading back. */
 const SANDBOX_SLACK_MS = 90_000;
 /** CPU charged per wall-clock ms when the stop response carries no CPU figure (referee + 2 bots). */
 const CPU_PER_WALL = 3;
 const STDERR_TAIL = 4000;
 const STOP_TIMEOUT_MS = 15_000;
+/** How long the post-stop CPU lookup (Sandbox.get) may take before the wall-clock estimate is used. */
+const CPU_LOOKUP_TIMEOUT_MS = 10_000;
 const STAGING = "/tmp/job-in";
 
 /** Root of the runner install in the snapshot (world-readable; built by scripts/build-runner-snapshot.ts). */
@@ -108,7 +111,7 @@ async function realCreate(params: SandboxCreateParams): Promise<SandboxHandle> {
     writeFiles: (files, o) => sbx.writeFiles(files, o),
     runCommand: (p) => sbx.runCommand(p),
     stop: (o) => sbx.stop(o),
-    getCpu: async () => (await Sandbox.get({ name: sbx.name, resume: false })).totalActiveCpuDurationMs,
+    getCpu: async () => (await Sandbox.get({ name: sbx.name, resume: false, signal: AbortSignal.timeout(CPU_LOOKUP_TIMEOUT_MS) })).totalActiveCpuDurationMs,
   };
 }
 
@@ -124,11 +127,14 @@ export function sandboxDriver(
     clock?: () => number;
     /** Overrides driverTimeoutMs(timeBoxS) (tests). */
     timeoutMs?: number;
+    /** Overrides CPU_LOOKUP_TIMEOUT_MS (tests). */
+    cpuLookupMs?: number;
   } = {},
 ): Driver {
   const create = opts.create ?? realCreate;
   const log = opts.log ?? ((l: string) => console.log(l));
   const clock = opts.clock ?? Date.now;
+  const cpuLookupMs = opts.cpuLookupMs ?? CPU_LOOKUP_TIMEOUT_MS;
   return {
     async run(files, timeBoxS) {
       const snapshotId = opts.snapshotId ?? process.env.RUNNER_SNAPSHOT_ID;
@@ -204,7 +210,13 @@ export function sandboxDriver(
 
         const run = await timed(sbx.runCommand({ cmd: SANDBOX_PYTHON, args: HARNESS_ARGS, sudo: true, signal }));
         mark("runMs");
-        if (run.exitCode !== 0) {
+        if (run.exitCode === HARNESS_EXIT.envMismatch) {
+          throw new StaleSnapshotError(`ladder job refused the job: ${(await run.stderr()).slice(-STDERR_TAIL).trim()}`);
+        }
+        if (run.exitCode === HARNESS_EXIT.unsafe) {
+          // results.json is still there: the items after the failure are `skipped`.
+          console.error(`sandbox ${name}: ladder job stopped early: ${(await run.stderr()).slice(-STDERR_TAIL).trim()}`);
+        } else if (run.exitCode !== 0) {
           throw new Error(`ladder job exited with ${run.exitCode}: ${(await run.stderr()).slice(-STDERR_TAIL).trim()}`);
         }
 
@@ -223,10 +235,20 @@ export function sandboxDriver(
         mark("stopMs");
         let reported = (stopped as { activeCpuDurationMs?: number } | null)?.activeCpuDurationMs;
         if (!(typeof reported === "number" && reported > 0) && handle.getCpu) {
+          // Bounded: a hung lookup falls back to the wall-clock estimate rather than hold the run.
+          let timer2: ReturnType<typeof setTimeout> | undefined;
           try {
-            reported = await handle.getCpu();
+            reported = await Promise.race([
+              handle.getCpu(),
+              new Promise<never>((_, reject) => {
+                timer2 = setTimeout(() => reject(new Error(`timed out after ${cpuLookupMs} ms`)), cpuLookupMs);
+              }),
+            ]);
           } catch (e) {
+            reported = undefined;
             console.error(`sandbox ${name} CPU lookup failed:`, e);
+          } finally {
+            clearTimeout(timer2);
           }
         }
         const cpuMs = typeof reported === "number" && reported > 0 ? Math.round(reported) : Math.round((clock() - t0) * CPU_PER_WALL);

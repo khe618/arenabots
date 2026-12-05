@@ -16,6 +16,28 @@ export interface Driver {
   run(files: Map<string, Uint8Array>, timeBoxS: number): Promise<DriverOutput>;
 }
 
+/**
+ * The harness refused the job because the runner install has another env version than the site
+ * (harness exit 3): the runner snapshot is stale. The runner releases the jobs uncharged and stops.
+ */
+export class StaleSnapshotError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StaleSnapshotError";
+  }
+}
+
+/** ladder_job exit codes (arenabots/ladder_job.py). */
+export const HARNESS_EXIT = {
+  /** Planned for an env version the install does not have; no results.json. */
+  envMismatch: 3,
+  /** A bot process could not be cleared, so the job stopped early; results.json was written (rest `skipped`). */
+  unsafe: 4,
+} as const;
+
+/** vCPUs per sandbox: what the sandbox driver requests and what a run's CPU reservation assumes. */
+export const SANDBOX_VCPUS = 4;
+
 /** Sandbox creation refused for quota: the runner marks the month spent. */
 export class QuotaError extends Error {
   constructor(message: string) {

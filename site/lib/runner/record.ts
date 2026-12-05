@@ -1,7 +1,7 @@
 import { and, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { bots, botVersions, jobs, matches, ratingEvents, series } from "@/lib/db/schema";
-import { FAIL_REASON, MAX_REQUEUES, type Job } from "@/lib/queue";
+import { FAIL_REASON, MAX_ATTEMPTS, MAX_REQUEUES, type Job } from "@/lib/queue";
 import { rateMatch, type Rating } from "@/lib/rating";
 
 export type PlannedCheck = { id: string; kind: "check"; jobId: string; versionId: string };
@@ -23,7 +23,9 @@ export type RunPlan = { runId: string; env: string; envVersion: string; replaySc
 
 export type ReplayUpload = { from: string; to: string };
 
-type CheckResult = { id: string; kind: "check"; status: string; ok: boolean; problems: string[]; report: unknown };
+/** `skipped`: never started (time box, or the sandbox became unsafe). `error`: the harness failed on this item. */
+type ItemStatus = "done" | "skipped" | "error";
+type CheckResult = { id: string; kind: "check"; status: ItemStatus; ok: boolean; problems: string[]; report: unknown; error?: string };
 type MatchResult = {
   k: number;
   winner: 0 | 1 | null;
@@ -34,7 +36,7 @@ type MatchResult = {
   forfeits: [boolean, boolean];
   replay: string | null;
 };
-type SeriesResult = { id: string; kind: "series"; status: "done" | "skipped"; matches: MatchResult[] };
+type SeriesResult = { id: string; kind: "series"; status: ItemStatus; matches: MatchResult[]; error?: string };
 
 export const CHECK_FAIL_REASON = "failed the server-side check";
 
@@ -44,10 +46,13 @@ function parseResults(results: unknown): Map<string, CheckResult | SeriesResult>
   const out = new Map<string, CheckResult | SeriesResult>();
   for (const it of items as Record<string, unknown>[]) {
     if (!it || typeof it.id !== "string") throw new Error("results.json item without id");
+    const status = it.status ?? "done";
+    if (status !== "done" && status !== "skipped" && status !== "error") throw new Error(`bad status in ${it.id}`);
     if (it.kind === "check") {
-      if (typeof it.ok !== "boolean" || !Array.isArray(it.problems)) throw new Error(`bad check result ${it.id}`);
+      if (status === "done" && (typeof it.ok !== "boolean" || !Array.isArray(it.problems))) throw new Error(`bad check result ${it.id}`);
     } else if (it.kind === "series") {
-      if ((it.status !== "done" && it.status !== "skipped") || !Array.isArray(it.matches)) throw new Error(`bad series result ${it.id}`);
+      if (status !== "error" && !Array.isArray(it.matches)) throw new Error(`bad series result ${it.id}`);
+      if (status !== "done") it.matches = [];
       for (const m of it.matches as MatchResult[]) {
         if (!Number.isInteger(m.k) || !(m.winner === 0 || m.winner === 1 || m.winner === null)) {
           throw new Error(`bad match result in ${it.id}`);
@@ -56,7 +61,7 @@ function parseResults(results: unknown): Map<string, CheckResult | SeriesResult>
     } else {
       throw new Error(`unknown result kind ${String(it.kind)}`);
     }
-    out.set(it.id, it as unknown as CheckResult | SeriesResult);
+    out.set(it.id, { ...it, status } as unknown as CheckResult | SeriesResult);
   }
   return out;
 }
@@ -64,8 +69,10 @@ function parseResults(results: unknown): Map<string, CheckResult | SeriesResult>
 /**
  * Records one driver call's results in a single transaction: series, matches, rating events,
  * ratings and W-D-L; check failures; placement completion (activation) and requeues of jobs whose
- * series the time box skipped. Jobs no longer claimed by this run (e.g. reclaimed as stale) are
- * left untouched. Returns the replays to upload (harness path -> blob path).
+ * series the time box skipped. An `error` item charges only the job that owns it, as a crashed run
+ * charges its jobs: back to the queue, or failed (with its placement version) once it has used
+ * MAX_ATTEMPTS; the job's completed series are still recorded. Jobs no longer claimed by this run
+ * (e.g. reclaimed as stale) are left untouched. Returns the replays to upload (harness path -> blob path).
  */
 export async function recordResults(
   db: Db,
@@ -197,6 +204,26 @@ export async function recordResults(
         .where(eq(jobs.id, cur.id));
     };
 
+    // The harness failed on one of the job's items: the claim counts as an attempt (taken at claim time).
+    const chargeJob = async (cur: Job, errors: string[], payload?: unknown) => {
+      console.error(`job ${cur.id}: harness error on attempt ${cur.attempts}: ${errors.join("; ")}`);
+      if (cur.attempts >= MAX_ATTEMPTS) {
+        await tx.update(jobs).set({ state: "failed", error: FAIL_REASON, claimedAt: null, ...(payload ? { payload } : {}) }).where(eq(jobs.id, cur.id));
+        if (cur.kind === "placement") {
+          await tx
+            .update(botVersions)
+            .set({ state: "failed", failReason: FAIL_REASON })
+            .where(and(eq(botVersions.id, (cur.payload as { versionId: string }).versionId), inArray(botVersions.state, ["queued", "placing"])));
+        }
+        return;
+      }
+      await tx
+        .update(jobs)
+        .set({ state: "queued", claimedAt: null, runId: null, ...(payload ? { payload } : {}) })
+        .where(eq(jobs.id, cur.id));
+    };
+    const errorOf = (r: CheckResult | SeriesResult) => `${r.id}: ${r.error ?? "unknown error"}`;
+
     for (const job of runJobs) {
       const [cur] = await tx.select().from(jobs).where(eq(jobs.id, job.id)).for("update");
       if (!cur || cur.state !== "claimed" || cur.runId !== run.runId) continue;
@@ -213,6 +240,15 @@ export async function recordResults(
         const check = items.find((i): i is PlannedCheck => i.kind === "check");
         if (check) {
           const r = resultOf(check.id) as CheckResult;
+          // Not checked: its series are discarded unrated (as after a failed check) and replayed later.
+          if (r.status === "error") {
+            await chargeJob(cur, [errorOf(r)], payload);
+            continue;
+          }
+          if (r.status === "skipped") {
+            await requeueJob(cur, payload);
+            continue;
+          }
           const checkReport = { ok: r.ok, problems: r.problems, report: r.report ?? null };
           if (!r.ok) {
             // The series in the same job are discarded unrated: the bot never passed its check.
@@ -227,13 +263,17 @@ export async function recordResults(
           payload.checkOk = true;
         }
         let skipped = 0;
+        const errors: string[] = [];
         for (const item of items) {
           if (item.kind !== "series") continue;
           const r = resultOf(item.id) as SeriesResult;
           if (r.status === "done") await recordSeries(job, item, r);
+          else if (r.status === "error") errors.push(errorOf(r));
           else skipped++;
         }
-        if (skipped) {
+        if (errors.length) {
+          await chargeJob(cur, errors, payload);
+        } else if (skipped) {
           await requeueJob(cur, payload);
         } else {
           await finishJob(job.id, payload);
@@ -241,13 +281,16 @@ export async function recordResults(
         }
       } else {
         let skipped = 0;
+        const errors: string[] = [];
         for (const item of items) {
           if (item.kind !== "series") continue;
           const r = resultOf(item.id) as SeriesResult;
           if (r.status === "done") await recordSeries(job, item, r);
+          else if (r.status === "error") errors.push(errorOf(r));
           else skipped++;
         }
-        if (skipped) await requeueJob(cur);
+        if (errors.length) await chargeJob(cur, errors);
+        else if (skipped) await requeueJob(cur);
         else await finishJob(job.id);
       }
     }

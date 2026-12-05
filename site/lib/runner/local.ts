@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { siteRoot } from "@/lib/db/site-root";
-import { driverTimeoutMs, type Driver } from "./driver";
+import { driverTimeoutMs, HARNESS_EXIT, StaleSnapshotError, type Driver } from "./driver";
 
 /** CPU charged per wall-clock ms: the referee and both bots run at once. */
 const CPU_PER_WALL = 3;
@@ -69,7 +69,11 @@ function runPython(exe: string, args: string[], timeoutMs: number): Promise<void
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(`ladder job exited with ${code}: ${stderr.trim()}`));
+      else if (code === HARNESS_EXIT.envMismatch) reject(new StaleSnapshotError(`ladder job refused the job: ${stderr.trim()}`));
+      else if (code === HARNESS_EXIT.unsafe) {
+        console.error(`ladder job stopped early: ${stderr.trim()}`);
+        resolve(); // results.json was written
+      } else reject(new Error(`ladder job exited with ${code}: ${stderr.trim()}`));
     });
   });
 }
