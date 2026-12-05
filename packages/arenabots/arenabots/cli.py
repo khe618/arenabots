@@ -11,7 +11,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import registry
+from . import client, registry
 from .botref import resolve
 from .checks import run_check
 from .referee import run_series
@@ -222,6 +222,81 @@ def cmd_view(args) -> int:
     return 0
 
 
+def _logged_in_call(fn):
+    try:
+        return fn()
+    except client.ClientError as e:
+        raise CliError(str(e)) from None
+
+
+def cmd_login(args) -> int:
+    _logged_in_call(lambda: client.api("GET", "/api/me/bots", args.token))
+    client.save_token(args.token)
+    url = client.site_url()
+    _emit(args, {"ok": True, "url": url}, f"logged in to {url}")
+    return 0
+
+
+def cmd_submit(args) -> int:
+    env = _env(args.env)
+    bot = Path(args.dir)
+    if not bot.is_dir():
+        raise CliError(f"{bot} is not a directory")
+    token = _logged_in_call(client.load_token)
+    res = run_check(env, bot)
+    if not res["ok"]:
+        human = "check FAILED, nothing submitted:\n" + "\n".join(f"  - {p}" for p in res["problems"])
+        _emit(args, {"ok": False, "error": "check failed", "problems": res["problems"]}, human)
+        return 1
+    data = client.zip_bot(bot)
+    if len(data) > client.MAX_ZIP_BYTES:
+        raise CliError(f"zip is {len(data)} bytes; the limit is {client.MAX_ZIP_BYTES} (20 MB)")
+
+    def go():
+        body = {"env": env.name, "size": len(data), "sha256": client.sha256(data)}
+        if args.name:
+            body["name"] = args.name
+        sub = client.api("POST", "/api/submissions", token, body)
+        client.upload_to_blob(sub["uploadUrl"], sub["clientToken"], sub["pathname"], data)
+        try:
+            fin = client.api("POST", f"/api/submissions/{sub['versionId']}/finalize", token, {})
+        except client.ClientError as e:
+            raise client.ClientError(f"{e}; please resubmit") from None
+        return sub, fin
+
+    sub, fin = _logged_in_call(go)
+    notice = fin.get("notice")
+    human = f"submitted version {sub['number']}: {fin.get('state')}"
+    if notice:
+        human += f"\nnotice: {notice}"
+    _emit(args, {"ok": True, "version": sub["number"], "state": fin.get("state"), "notice": notice}, human)
+    return 0
+
+
+def cmd_status(args) -> int:
+    token = _logged_in_call(client.load_token)
+    path = "/api/me/bots" + (f"?env={args.env}" if args.env else "")
+    data = _logged_in_call(lambda: client.api("GET", path, token))
+    lines = []
+    for b in data.get("bots", []):
+        lines.append(f"{b['name']} ({b['env']})")
+        for v in b.get("versions", []):
+            r = v.get("rating") or {}
+            w = v.get("wdl") or {}
+            line = (f"  v{v['number']} {v['state']}  rating {r.get('ordinal', 0):.1f}  games {v.get('games', 0)}  "
+                    f"{w.get('wins', 0)}W {w.get('draws', 0)}D {w.get('losses', 0)}L")
+            if v.get("failReason"):
+                line += f"  failed: {v['failReason']}"
+            lines.append(line)
+        for m in b.get("recentMatches", []):
+            lines.append(f"  match {m['result']} vs {m['opponent']}  {m['url']}")
+    if data.get("notice"):
+        lines.append(f"notice: {data['notice']}")
+    _emit(args, {"ok": True, "bots": data.get("bots", []), "notice": data.get("notice")},
+          "\n".join(lines) or "no bots yet")
+    return 0
+
+
 QUICKSTART = Path(__file__).resolve().parent / "QUICKSTART.md"
 
 
@@ -279,6 +354,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("replay", help="a .json.gz replay file")
     sp.add_argument("--port", type=int, default=0, help="port to serve on (default: a free one)")
     sp.add_argument("--no-open", action="store_true", help="do not open a browser")
+    sp = add("login", cmd_login, "save an API token from the site's settings/tokens page", env=False)
+    sp.add_argument("--token", required=True)
+    sp = add("submit", cmd_submit, "check, zip and upload a bot to the public ladder")
+    sp.add_argument("dir")
+    sp.add_argument("--name", default=None, help="bot name (default: server picks)")
+    sp = add("status", cmd_status, "show your bots, ratings and recent matches", env=False)
+    sp.add_argument("--env", default=None, help="only this environment")
     return p
 
 

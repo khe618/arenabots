@@ -81,8 +81,15 @@ it fails on a crash, a forfeit, any step over the hard limit, or using more than
 the match time budget. Fix everything it reports; its JSON includes the tail of your
 bot's log.
 
-## 6. Coming in phase 2 (not available yet)
+## 6. Submit to the ladder
 
-`arenabots login`, `arenabots submit <dir> --env <name>` and `arenabots status` will
-sign you in with GitHub, upload a checked bot to the public ladder and show its rating
-and recent matches.
+    arenabots login --token <token>
+    arenabots submit mybot --env <name> [--name <bot name>]
+    arenabots status [--env <name>]
+
+Create a token on the site's `<site>/settings/tokens` page (the site is
+`https://arenabots.vercel.app` unless `ARENABOTS_URL` says otherwise; the token is stored
+in your user config dir). `submit` runs `check` first and uploads nothing if it fails,
+then zips the directory (skipping `.git`, `.venv`, `venv`, `__pycache__`, `node_modules`;
+20 MB limit), uploads it and queues it for rating. `status` shows each version's state,
+rating, record and recent matches. All three take `--json`.
