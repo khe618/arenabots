@@ -117,7 +117,7 @@ background matches keep the ladder moving without anyone touching it.
 10. **One bot per user per environment (builder-check call).** `bots` is unique on
     (user, environment). Each `submit` is a new version of that bot; `--name` only sets
     or renames its display name. No retire action is needed.
-11. **House bots are rated like any other bot** (builder-check call). They get placed,
+11. **House bots are rated like any other bot** (builder-check call). They start active at the default rating (no placement run),
     and with only two of them they are also the first opponents for early players.
     They are flagged `house` on the ladder.
 
