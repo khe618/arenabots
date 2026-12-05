@@ -36,3 +36,19 @@ def test_committed_site_export_is_fresh(tmp_path):
     # subprocess: environments registered in-process by other tests must not leak in
     subprocess.run([sys.executable, "-m", "arenabots.export_envs", str(tmp_path)], check=True)
     assert (tmp_path / "envs.json").read_bytes() == committed.read_bytes()
+
+
+def test_crlf_guide_exports_lf_only(tmp_path):
+    guide = tmp_path / "GUIDE.md"
+    guide.write_bytes(b"# Dummy guide\r\n\r\nbody\r\n")
+
+    class GuideEnv(DummyEnv):
+        name = "dummyguide"
+    GuideEnv.guide = guide
+    registry.register(GuideEnv())
+    out = tmp_path / "site"
+    doc = export(out)
+    entry = next(e for e in doc["envs"] if e["name"] == "dummyguide")
+    assert entry["guide_md"] == "# Dummy guide\n\nbody\n"
+    assert entry["title"] == "Dummy"
+    assert "\r" not in (out / "envs.json").read_text(encoding="utf-8")

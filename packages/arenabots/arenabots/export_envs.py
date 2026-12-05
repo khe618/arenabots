@@ -31,7 +31,10 @@ def export(site_dir: Path) -> dict:
     for name in registry.available():
         env = registry.get_env(name)
         guide = Path(env.guide) if env.guide else None
-        guide_md = guide.read_bytes().decode("utf-8") if guide and guide.is_file() else None
+        if guide is not None and not guide.is_file():
+            raise FileNotFoundError(f"environment {env.name!r} guide not found: {guide}")
+        guide_md = (guide.read_bytes().decode("utf-8").replace("\r\n", "\n")
+                    if guide is not None else None)
         envs.append({
             "name": env.name,
             "version": env.version,
