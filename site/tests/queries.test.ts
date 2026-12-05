@@ -66,6 +66,8 @@ describe("pages", () => {
     expect(p!.replayAvailable).toBe(true);
     expect(p!.viewerUrl).toBe(`/viewer/${E}/index.html?replay=/api/replays/${m.id}`);
     expect(p!.seriesScore).toMatchObject({ a: 0, b: 1, draws: 0 });
+    expect(await matchPage(db, "x".repeat(36))).toBeNull();
+    expect(await botPage(db, "x".repeat(36))).toBeNull();
     expect(await matchPage(db, "00000000-0000-0000-0000-000000000000")).toBeNull();
   });
 

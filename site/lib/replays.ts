@@ -3,7 +3,7 @@ import type { Db } from "@/lib/db";
 import type { BlobStore } from "@/lib/blob";
 import { matches } from "@/lib/db/schema";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const notFound = () => new Response("not found", { status: 404 });
 
 /** Gzipped replay for a match; 404 when expired (null path) or the blob never landed. */

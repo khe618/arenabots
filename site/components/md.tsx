@@ -60,6 +60,7 @@ export function Markdown({ source }: { source: string }) {
       while (i < lines.length && lines[i].trim().startsWith("|")) rows.push(splitRow(lines[i++]));
       const body = rows.filter((r) => !r.every((c) => /^:?-+:?$/.test(c)));
       const [head, ...rest] = body;
+      if (!head) continue;
       blocks.push(
         <div key={key++} className="scroll">
           <table>

@@ -3,6 +3,7 @@ import type { Db } from "@/lib/db";
 import { bots, botVersions, matches, ratingEvents, series, users } from "@/lib/db/schema";
 import { envs } from "@/lib/envs";
 import { ordinal } from "@/lib/rating";
+import { UUID } from "@/lib/replays";
 
 // Nothing here selects matches.seed: seeds never leave the server.
 
@@ -129,7 +130,7 @@ export type BotPage = {
 };
 
 export async function botPage(db: Db, botId: string): Promise<BotPage | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(botId)) return null;
+  if (!UUID.test(botId)) return null;
   const [b] = await db
     .select({ id: bots.id, name: bots.name, env: bots.env, isHouse: bots.isHouse, owner: users.login })
     .from(bots).innerJoin(users, eq(users.id, bots.userId)).where(eq(bots.id, botId));
@@ -190,7 +191,7 @@ export type MatchPage = {
 };
 
 export async function matchPage(db: Db, id: string): Promise<MatchPage | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  if (!UUID.test(id)) return null;
   const [m] = await db
     .select({
       id: matches.id, seriesId: matches.seriesId, winner: matches.winner, reason: matches.reason, playedAt: matches.playedAt,

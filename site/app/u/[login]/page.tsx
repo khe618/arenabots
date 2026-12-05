@@ -6,8 +6,13 @@ import { userPage } from "@/lib/queries";
 
 export const dynamic = "force-dynamic";
 
+// Next hands dynamic params over still percent-encoded; a malformed escape must 404, not 500.
+function safeDecode(s: string): string {
+  try { return decodeURIComponent(s); } catch { return ""; }
+}
+
 export default async function UserPageRoute({ params }: { params: Promise<{ login: string }> }) {
-  const page = await userPage(await getDb(), decodeURIComponent((await params).login));
+  const page = await userPage(await getDb(), safeDecode((await params).login));
   if (!page) notFound();
   const title = (env: string) => envs().find((e) => e.name === env)?.title ?? env;
   return (
