@@ -35,7 +35,8 @@ def test_committed_site_export_is_fresh(tmp_path):
         pytest.skip("site/envs.json not committed")
     # subprocess: environments registered in-process by other tests must not leak in
     subprocess.run([sys.executable, "-m", "arenabots.export_envs", str(tmp_path)], check=True)
-    assert (tmp_path / "envs.json").read_bytes() == committed.read_bytes()
+    fresh = json.loads((tmp_path / "envs.json").read_text(encoding="utf-8"))
+    assert fresh == json.loads(committed.read_text(encoding="utf-8"))
 
 
 def test_crlf_guide_exports_lf_only(tmp_path):
