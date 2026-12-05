@@ -39,7 +39,8 @@ export async function placementOpponents(db: Db, versionId: string, n = 5): Prom
  * Background pairs among active versions of `env`.
  * A is drawn with weight 1/(1 + rankIndex/10) + sigma/(25/3) (rankIndex in ordinal order, 0 = top).
  * B is the nearest by mu within 2*max(sigmaA, sigmaB) that A has not played in the last 24 h,
- * else the nearest overall. Never pairs two versions of the same bot.
+ * else the nearest overall. Pairs already produced by this call are avoided while an in-window
+ * alternative exists. Never pairs two versions of the same bot.
  */
 export async function backgroundPairs(
   db: Db,
@@ -71,16 +72,22 @@ export async function backgroundPairs(
   };
 
   const out: [string, string][] = [];
+  const batch = new Set<string>();
   for (let k = 0; k < count; k++) {
     const a = pickA();
     const opps = cands
       .filter((c) => c.botId !== a.botId)
       .sort((x, y) => Math.abs(x.mu - a.mu) - Math.abs(y.mu - a.mu) || (x.id < y.id ? -1 : 1));
     if (!opps.length) continue; // every active version belongs to A's bot
-    const fresh = opps.find(
-      (c) => Math.abs(c.mu - a.mu) <= 2 * Math.max(a.sigma, c.sigma) && !recent.has(pairKey(a.id, c.id)),
-    );
-    out.push([a.id, (fresh ?? opps[0]).id]);
+    const inWindow = (c: Candidate) => Math.abs(c.mu - a.mu) <= 2 * Math.max(a.sigma, c.sigma);
+    // Prefer a pair neither played in 24 h nor already produced by this call; then one not played
+    // in 24 h; then the nearest overall.
+    const b =
+      opps.find((c) => inWindow(c) && !recent.has(pairKey(a.id, c.id)) && !batch.has(pairKey(a.id, c.id))) ??
+      opps.find((c) => inWindow(c) && !recent.has(pairKey(a.id, c.id))) ??
+      opps[0];
+    batch.add(pairKey(a.id, b.id));
+    out.push([a.id, b.id]);
   }
   return out;
 }

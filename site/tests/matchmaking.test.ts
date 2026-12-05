@@ -78,6 +78,16 @@ describe("backgroundPairs", () => {
     expect(pairs.map(key)).toContain(key([a.version.id, b.version.id]));
   });
 
+  it("does not repeat a pair within one call while alternatives exist", async () => {
+    const db = await freshDb();
+    for (const n of ["a", "b", "c", "d"]) await addBot(db, { name: n, mu: 25 });
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const pairs = await backgroundPairs(db, ENV, 3, NOW, seededRng(seed));
+      const keys = pairs.map((p) => [...p].sort().join("|"));
+      expect(new Set(keys).size).toBe(3);
+    }
+  });
+
   it("returns no pairs with fewer than two bots", async () => {
     const db = await freshDb();
     await addBot(db, { name: "a" });

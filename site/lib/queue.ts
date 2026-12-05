@@ -3,6 +3,7 @@ import type { Db } from "@/lib/db";
 import { bots, botVersions, jobs, runs } from "@/lib/db/schema";
 
 export type Job = typeof jobs.$inferSelect;
+export type JobKind = Job["kind"];
 
 /** Matches a job costs: placement = 1 check + 5 series x 2; background = one 2-match series. */
 export const PLACEMENT_MATCHES = 11;
@@ -52,13 +53,21 @@ async function reclaimStale(db: Db): Promise<void> {
 
 /**
  * Claims queued jobs for `runId` in (priority, created_at) order until the next one would push the
- * match count past `maxMatches` (always at least one job when any is queued).
+ * match count past `maxMatches` (always at least one job when any is queued). `kinds` restricts the
+ * claim (e.g. `["placement"]` when only placement is under its budget line); the at-least-one rule
+ * applies within the filter.
  *
  * One atomic statement: the innermost SELECT locks candidate rows with FOR UPDATE SKIP LOCKED, so
  * concurrent claimers on separate connections each get a disjoint prefix of the unlocked rows.
  */
-export async function claimJobs(db: Db, runId: string, { maxMatches }: { maxMatches: number }): Promise<Job[]> {
+export async function claimJobs(
+  db: Db,
+  runId: string,
+  { maxMatches, kinds }: { maxMatches: number; kinds?: JobKind[] },
+): Promise<Job[]> {
   await reclaimStale(db);
+  if (kinds && kinds.length === 0) return [];
+  const kindFilter = kinds ? sql`and j.kind in (${sql.join(kinds.map((k) => sql`${k}::job_kind`), sql`, `)})` : sql``;
   const scan = Math.max(1, Math.floor(maxMatches / BACKGROUND_MATCHES));
   const claimed = await db
     .update(jobs)
@@ -74,7 +83,7 @@ export async function claimJobs(db: Db, runId: string, { maxMatches }: { maxMatc
               row_number() over (order by c.priority, c.created_at, c.id) as rn
             from (
               select j.id, j.kind, j.priority, j.created_at from jobs j
-              where j.state = 'queued'
+              where j.state = 'queued' ${kindFilter}
               order by j.priority, j.created_at, j.id
               limit ${scan}::int
               for update skip locked

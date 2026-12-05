@@ -31,7 +31,25 @@ describe("queue", () => {
     expect(await claimJobs(db, run, { maxMatches: 100 })).toEqual([]);
   });
 
+  it("kinds filter: placement-only claims skip background, and claim nothing when only background is queued", async () => {
+    const db = await freshDb();
+    const a = await addBot(db, { name: "a" });
+    const b = await addBot(db, { name: "b" });
+    const p = await addBot(db, { name: "p", state: "queued" });
+    await enqueueBackground(db, ENV, [a.version.id, b.version.id]);
+    await enqueuePlacement(db, p.version.id);
+    const run = await runId(db);
+    const got = await claimJobs(db, run, { maxMatches: 100, kinds: ["placement"] });
+    expect(got.map((j) => j.kind)).toEqual(["placement"]);
+    expect(await claimJobs(db, run, { maxMatches: 100, kinds: ["placement"] })).toEqual([]);
+    const [bg] = await db.select().from(jobs).where(eq(jobs.kind, "background"));
+    expect(bg.state).toBe("queued");
+    expect((await claimJobs(db, run, { maxMatches: 1, kinds: ["background"] })).map((j) => j.kind)).toEqual(["background"]);
+  });
+
   it("test_concurrent_claims_are_disjoint", async () => {
+    // PGlite has one connection, so these claims serialize: this proves the SQL hands out disjoint
+    // sets (no double-claim), not behaviour under real lock contention.
     const db = await freshDb();
     const a = await addBot(db, { name: "a" });
     const b = await addBot(db, { name: "b" });

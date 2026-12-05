@@ -46,7 +46,11 @@ async function monthRow(db: Db, month: string) {
   return row ?? { month, cpuMs: 0, creations: 0, spentUntilReset: false };
 }
 
-/** True when the month is not marked spent and both meters (CPU, creations) are under the line. */
+/**
+ * True when the month is not marked spent and both meters (CPU, creations) are under the line.
+ * Check-then-act: canRun and reserve are separate statements, so concurrent runners can overshoot
+ * the line by at most MAX_RUNNING (3) reservations, since startRun caps running runs at 3.
+ */
 export async function canRun(db: Db, kind: RunKind, now: Date): Promise<boolean> {
   const row = await monthRow(db, monthKey(now));
   if (row.spentUntilReset) return false;
@@ -72,6 +76,7 @@ async function addToMonth(db: Db, month: string, cpuMs: number, creations: numbe
 /**
  * Reserves `cpuMs` and one sandbox creation against the month the run started in. The
  * reservation stays in place if the run crashes; `trueUp` corrects it on a clean finish.
+ * Not gated: callers check `canRun` first; the overshoot is bounded by the 3-run cap (see canRun).
  */
 export async function reserve(db: Db, runId: string, cpuMs: number): Promise<void> {
   await db.transaction(async (tx) => {
