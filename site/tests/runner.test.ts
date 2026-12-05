@@ -2,12 +2,15 @@ import { describe, expect, it } from "vitest";
 import { eq, sql } from "drizzle-orm";
 import { makeTestDb } from "@/lib/db/test-db";
 import type { Db } from "@/lib/db";
-import { botVersions, budgetMonths, jobs, matches, runs, series, users, bots } from "@/lib/db/schema";
+import { botVersions, budgetMonths, jobs, matches, ratingEvents, runs, series, users, bots } from "@/lib/db/schema";
 import { memoryBlobStore } from "@/lib/blob";
 import { envs } from "@/lib/envs";
-import { enqueuePlacement, MAX_ATTEMPTS, FAIL_REASON } from "@/lib/queue";
-import { QuotaError, type Driver } from "@/lib/runner/driver";
-import { runOnce, reservationMs } from "@/lib/runner/run";
+import { claimJobs, enqueueBackground, enqueuePlacement, startRun, MAX_ATTEMPTS, MAX_REQUEUES, FAIL_REASON } from "@/lib/queue";
+import { recordResults, type RunPlan } from "@/lib/runner/record";
+import { rateMatch, type Rating } from "@/lib/rating";
+import { randomUUID } from "node:crypto";
+import { DRIVER_MAX_MS, driverTimeoutMs, QuotaError, type Driver } from "@/lib/runner/driver";
+import { runOnce, reservationMs, TIME_BOX_S } from "@/lib/runner/run";
 import { seed } from "@/scripts/seed";
 
 const ENV = envs()[0];
@@ -15,12 +18,13 @@ const ENV = envs()[0];
 type JobItem = { id: string; kind: "check" | "series"; bot?: string; bots?: string[]; names?: string[]; seeds?: number[] };
 
 /** A driver that answers from job.json without running anything. */
-function fakeDriver(opts: { checkOk?: boolean; playSeries?: number; fail?: Error } = {}) {
-  const seen: { job: { env: string; env_version: string; items: JobItem[] }; files: string[] }[] = [];
+function fakeDriver(opts: { checkOk?: boolean; playSeries?: number; fail?: Error; onRun?: () => void } = {}) {
+  const seen: { job: { env: string; env_version: string; items: JobItem[] }; files: string[]; timeBoxS: number }[] = [];
   const driver: Driver = {
-    async run(files) {
+    async run(files, timeBoxS) {
       const job = JSON.parse(new TextDecoder().decode(files.get("job.json")!));
-      seen.push({ job, files: [...files.keys()] });
+      seen.push({ job, files: [...files.keys()], timeBoxS });
+      opts.onRun?.();
       if (opts.fail) throw opts.fail;
       const replays = new Map<string, Uint8Array>();
       let played = 0;
@@ -189,5 +193,101 @@ describe("runner with a fake driver", () => {
       expect(vs[0]).toMatchObject({ state: "active", blobPath: null, mu: 25 });
       expect(h.activeVersionId).toBe(vs[0].id);
     }
+  });
+
+  it("concurrent runs sharing a house opponent chain their rating updates (no overwrite)", async () => {
+    const { db } = await setup();
+    const [house] = await db.select().from(bots).where(eq(bots.isHouse, true)).limit(1);
+    const houseV = house.activeVersionId!;
+    const mk = async (login: string, gh: number) => {
+      const [u] = await db.insert(users).values({ githubId: gh, login }).returning();
+      const [b] = await db.insert(bots).values({ userId: u.id, env: ENV.name, name: login }).returning();
+      const [v] = await db.insert(botVersions).values({ botId: b.id, number: 1, state: "active" }).returning();
+      return v.id;
+    };
+    const p1 = await mk("p1", 11);
+    const p2 = await mk("p2", 12);
+    await db.delete(jobs); // drop the fixture placement
+    await enqueueBackground(db, ENV.name, [p1, houseV]);
+    await enqueueBackground(db, ENV.name, [p2, houseV]);
+    const r1 = (await startRun(db))!.runId;
+    const r2 = (await startRun(db))!.runId;
+    const [j1] = await claimJobs(db, r1, { maxMatches: 2 });
+    const [j2] = await claimJobs(db, r2, { maxMatches: 2 });
+    const plan = (runId: string, job: typeof j1, a: string): RunPlan => ({
+      runId, env: ENV.name, envVersion: ENV.version, replaySchema: ENV.replay_schema,
+      items: [{ id: randomUUID(), kind: "series", jobId: job.id, seriesKind: "background", versionA: a, versionB: houseV, seeds: [1, 2], matchIds: [randomUUID(), randomUUID()] }],
+    });
+    const res = (pl: RunPlan, winners: (0 | 1 | null)[]) => ({
+      items: [{ id: pl.items[0].id, kind: "series", status: "done", matches: winners.map((w, i) => ({ k: i + 1, winner: w, reason: "ko", swapped: i === 1, stats: {}, bot_time_s: [0, 0], timeouts: [0, 0], forfeits: [false, false], replay: null })) }],
+    });
+    // Both plans were built (and their runs started) before either recorded.
+    const pl1 = plan(r1, j1, p1);
+    const pl2 = plan(r2, j2, p2);
+    await recordResults(db, pl1, [j1], res(pl1, [0, 1]));
+    await recordResults(db, pl2, [j2], res(pl2, [1, null]));
+
+    // Expected: all four matches applied in sequence to the house version.
+    const d: Rating = { mu: 25, sigma: 25 / 3 };
+    let h = d, a1 = d, a2 = d;
+    for (const w of [0, 1] as const) [a1, h] = rateMatch(a1, h, w);
+    for (const w of [1, null] as const) [a2, h] = rateMatch(a2, h, w);
+    const hv = await version(db, houseV);
+    expect(hv.mu).toBeCloseTo(h.mu, 4); // real (float4) columns
+    expect(hv.sigma).toBeCloseTo(h.sigma, 4); // real (float4) columns
+    expect(hv.games).toBe(4);
+    expect((await version(db, p2)).mu).toBeCloseTo(a2.mu, 4); // real (float4) columns
+
+    // The house version's rating events form one unbroken chain from the default.
+    const evs = await db.select().from(ratingEvents).where(eq(ratingEvents.versionId, houseV));
+    expect(evs).toHaveLength(4);
+    let cur = d;
+    const left = [...evs];
+    while (left.length) {
+      const i = left.findIndex((e) => Math.abs(e.muBefore - cur.mu) < 1e-5 && Math.abs(e.sigmaBefore - cur.sigma) < 1e-5);
+      expect(i).toBeGreaterThanOrEqual(0);
+      cur = { mu: left[i].mu, sigma: left[i].sigma };
+      left.splice(i, 1);
+    }
+    expect(cur.mu).toBeCloseTo(hv.mu, 4); // real (float4) columns
+  });
+
+  it("the play box is per run: no env call starts with under 20 s left; its jobs return unpenalised", async () => {
+    const { db, blob, versionId } = await setup();
+    const [house] = await db.select().from(bots).where(eq(bots.isHouse, true)).limit(1);
+    await enqueueBackground(db, "zz-second-env", [house.activeVersionId!, house.activeVersionId!]);
+    let t = 0;
+    const { driver, seen } = fakeDriver({ onRun: () => (t += 170_000) });
+    const r = await runOnce(db, blob, driver, new Date(), { clock: () => t });
+    expect(r.error).toBeUndefined();
+    expect(seen).toHaveLength(1);
+    expect(seen[0].timeBoxS).toBe(TIME_BOX_S);
+    expect((await version(db, versionId)).state).toBe("active");
+    const [other] = await db.select().from(jobs).where(eq(jobs.env, "zz-second-env"));
+    expect(other).toMatchObject({ state: "queued", attempts: 0, runId: null, claimedAt: null });
+    expect(r.more).toBe(true);
+    expect(driverTimeoutMs(TIME_BOX_S)).toBe(270_000);
+    expect(DRIVER_MAX_MS).toBeLessThan(300_000);
+  });
+
+  it(`a placement skipped more than ${MAX_REQUEUES} times fails with "${FAIL_REASON}"`, async () => {
+    const { db, blob, versionId } = await setup();
+    for (let i = 0; i < MAX_REQUEUES; i++) {
+      await runOnce(db, blob, fakeDriver({ playSeries: 0 }).driver, new Date());
+      expect((await version(db, versionId)).state).toBe("placing");
+      expect((await db.select().from(jobs))[0]).toMatchObject({ state: "queued", requeues: i + 1, attempts: 0 });
+    }
+    await runOnce(db, blob, fakeDriver({ playSeries: 0 }).driver, new Date());
+    expect((await db.select().from(jobs))[0]).toMatchObject({ state: "failed", error: FAIL_REASON });
+    expect(await version(db, versionId)).toMatchObject({ state: "failed", failReason: FAIL_REASON });
+  });
+
+  it("returns a short error line to the caller", async () => {
+    const { db, blob } = await setup();
+    const long = "ladder job exited with 1: " + "x".repeat(3000) + "\nTraceback...\n" + "y".repeat(1000);
+    const r = await runOnce(db, blob, fakeDriver({ fail: new Error(long) }).driver, new Date());
+    expect(r.error!.length).toBeLessThanOrEqual(200);
+    expect(r.error).not.toMatch(/\n/);
+    expect(r.error).toMatch(/^ladder job exited with 1/);
   });
 });

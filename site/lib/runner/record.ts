@@ -1,7 +1,7 @@
-import { and, eq, gt, ne, sql } from "drizzle-orm";
+import { and, eq, gt, inArray, ne, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { bots, botVersions, jobs, matches, ratingEvents, series } from "@/lib/db/schema";
-import type { Job } from "@/lib/queue";
+import { FAIL_REASON, MAX_REQUEUES, type Job } from "@/lib/queue";
 import { rateMatch, type Rating } from "@/lib/rating";
 
 export type PlannedCheck = { id: string; kind: "check"; jobId: string; versionId: string };
@@ -77,15 +77,30 @@ export async function recordResults(
   const byId = parseResults(results);
   const uploads: ReplayUpload[] = [];
   await db.transaction(async (tx) => {
-    const ratings = new Map<string, Rating>();
-    const ratingOf = async (id: string): Promise<Rating> => {
-      let r = ratings.get(id);
-      if (!r) {
-        const [v] = await tx.select({ mu: botVersions.mu, sigma: botVersions.sigma }).from(botVersions).where(eq(botVersions.id, id));
-        if (!v) throw new Error(`unknown version ${id}`);
-        r = { mu: v.mu, sigma: v.sigma };
-        ratings.set(id, r);
+    // Lock every version this plan touches (in id order, so concurrent runs sharing opponents such
+    // as house bots cannot deadlock) and rate from the locked rows: a concurrent run's committed
+    // update is always read, never overwritten.
+    const touched = new Set<string>();
+    for (const it of run.items) {
+      if (it.kind === "check") touched.add(it.versionId);
+      else {
+        touched.add(it.versionA);
+        touched.add(it.versionB);
       }
+    }
+    const ratings = new Map<string, Rating>();
+    if (touched.size) {
+      const locked = await tx
+        .select({ id: botVersions.id, mu: botVersions.mu, sigma: botVersions.sigma })
+        .from(botVersions)
+        .where(inArray(botVersions.id, [...touched]))
+        .orderBy(botVersions.id)
+        .for("update");
+      for (const v of locked) ratings.set(v.id, { mu: v.mu, sigma: v.sigma });
+    }
+    const ratingOf = async (id: string): Promise<Rating> => {
+      const r = ratings.get(id);
+      if (!r) throw new Error(`unknown version ${id}`);
       return r;
     };
 
@@ -148,12 +163,31 @@ export async function recordResults(
 
     const finishJob = (id: string, payload?: unknown) =>
       tx.update(jobs).set({ state: "done", ...(payload ? { payload } : {}) }).where(eq(jobs.id, id));
-    // Skipped by the time box: back to the queue, with this claim not counted as an attempt.
-    const requeueJob = (id: string, payload?: unknown) =>
-      tx
+    // Skipped by the time box: back to the queue, with this claim not counted as an attempt. A job
+    // skipped more than MAX_REQUEUES times fails (with its placement version) instead of cycling.
+    const requeueJob = async (cur: Job, payload?: unknown) => {
+      if (cur.requeues >= MAX_REQUEUES) {
+        await tx.update(jobs).set({ state: "failed", error: FAIL_REASON, ...(payload ? { payload } : {}) }).where(eq(jobs.id, cur.id));
+        if (cur.kind === "placement") {
+          await tx
+            .update(botVersions)
+            .set({ state: "failed", failReason: FAIL_REASON })
+            .where(and(eq(botVersions.id, (cur.payload as { versionId: string }).versionId), inArray(botVersions.state, ["queued", "placing"])));
+        }
+        return;
+      }
+      await tx
         .update(jobs)
-        .set({ state: "queued", claimedAt: null, runId: null, attempts: sql`greatest(${jobs.attempts} - 1, 0)`, ...(payload ? { payload } : {}) })
-        .where(eq(jobs.id, id));
+        .set({
+          state: "queued",
+          claimedAt: null,
+          runId: null,
+          attempts: sql`greatest(${jobs.attempts} - 1, 0)`,
+          requeues: sql`${jobs.requeues} + 1`,
+          ...(payload ? { payload } : {}),
+        })
+        .where(eq(jobs.id, cur.id));
+    };
 
     for (const job of runJobs) {
       const [cur] = await tx.select().from(jobs).where(eq(jobs.id, job.id)).for("update");
@@ -192,7 +226,7 @@ export async function recordResults(
           else skipped++;
         }
         if (skipped) {
-          await requeueJob(job.id, payload);
+          await requeueJob(cur, payload);
         } else {
           await finishJob(job.id, payload);
           await activate(tx as unknown as Db, versionId);
@@ -205,7 +239,7 @@ export async function recordResults(
           if (r.status === "done") await recordSeries(job, item, r);
           else skipped++;
         }
-        if (skipped) await requeueJob(job.id);
+        if (skipped) await requeueJob(cur);
         else await finishJob(job.id);
       }
     }

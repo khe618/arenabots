@@ -135,6 +135,8 @@ export const jobs = pgTable("jobs", {
   payload: jsonb("payload").notNull().default({}),
   state: jobState("state").notNull().default("queued"),
   attempts: integer("attempts").notNull().default(0),
+  /** Times the job went back to the queue because the time box skipped its series. */
+  requeues: integer("requeues").notNull().default(0),
   claimedAt: timestamp("claimed_at", { withTimezone: true }),
   runId: uuid("run_id").references(() => runs.id),
   error: text("error"),

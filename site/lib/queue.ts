@@ -11,6 +11,8 @@ export const BACKGROUND_MATCHES = 2;
 export const MAX_RUNNING = 3;
 export const STALE_MINUTES = 10;
 export const MAX_ATTEMPTS = 3;
+/** A job requeued (series skipped by the time box) more than this many times fails. */
+export const MAX_REQUEUES = 5;
 export const FAIL_REASON = "could not be run";
 /** pg_advisory_xact_lock key serialising startRun's count-then-insert. */
 const RUN_SLOT_LOCK = 4_172_301;

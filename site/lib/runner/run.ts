@@ -12,6 +12,8 @@ import { recordResults, type PlannedItem, type PlannedSeries, type RunPlan } fro
 
 /** Seconds of play per run; the harness stops starting series after this. */
 export const TIME_BOX_S = 180;
+/** No driver call starts with less than this much of the run's play box left. */
+export const MIN_BOX_S = 20;
 export const PLACEMENT_SERIES = 5;
 export const SEEDS_PER_SERIES = 2;
 /** At most 20 background series per run, so a run claims at most 40 matches' worth of jobs. */
@@ -160,6 +162,14 @@ async function buildPlan(db: Db, blob: BlobStore, runId: string, env: string, en
   return { plan, files, matchCount, playable };
 }
 
+/** Returns jobs claimed for an env this run had no time left to play: no attempt is charged. */
+async function releaseUnplayed(db: Db, runId: string, envJobs: Job[]): Promise<void> {
+  await db
+    .update(jobs)
+    .set({ state: "queued", claimedAt: null, runId: null, attempts: sql`greatest(${jobs.attempts} - 1, 0)` })
+    .where(and(eq(jobs.runId, runId), eq(jobs.state, "claimed"), inArray(jobs.id, envJobs.map((j) => j.id))));
+}
+
 /** Releases this run's still-claimed jobs: back to the queue, or failed once out of attempts. */
 async function releaseJobs(db: Db, runId: string): Promise<void> {
   await db.execute(sql`
@@ -182,7 +192,14 @@ async function releaseJobs(db: Db, runId: string): Promise<void> {
  * env), record results, upload replays, true up the budget. `more` is true when queued work the
  * budget allows remains (the caller chains another kick). Independent of Next.js.
  */
-export async function runOnce(db: Db, blob: BlobStore, driver: Driver, now: Date = new Date()): Promise<RunOnceResult> {
+export async function runOnce(
+  db: Db,
+  blob: BlobStore,
+  driver: Driver,
+  now: Date = new Date(),
+  { clock = Date.now }: { clock?: () => number } = {},
+): Promise<RunOnceResult> {
+  const t0 = clock();
   const kinds: JobKind[] = [];
   if (await canRun(db, "placement", now)) kinds.push("placement");
   if (await canRun(db, "background", now)) kinds.push("background");
@@ -207,6 +224,12 @@ export async function runOnce(db: Db, blob: BlobStore, driver: Driver, now: Date
     for (const j of claimed) byEnv.set(j.env, [...(byEnv.get(j.env) ?? []), j]);
 
     for (const [env, envJobs] of byEnv) {
+      // The play box is per run: later env calls get what is left, and none starts below MIN_BOX_S.
+      const boxS = TIME_BOX_S - (clock() - t0) / 1000;
+      if (boxS < MIN_BOX_S) {
+        await releaseUnplayed(db, runId, envJobs);
+        continue;
+      }
       const { plan, files, matchCount, playable } = await buildPlan(db, blob, runId, env, envJobs);
       if (!playable.length) continue;
       let results: unknown = { items: [] };
@@ -214,7 +237,7 @@ export async function runOnce(db: Db, blob: BlobStore, driver: Driver, now: Date
       if (plan.items.length) {
         await reserve(db, runId, reservationMs(matchCount));
         reserved = true;
-        const out = await driver.run(files, TIME_BOX_S);
+        const out = await driver.run(files, Math.floor(boxS));
         cpuMs += out.cpuMs;
         sandboxId ??= out.sandboxId;
         results = out.results;
@@ -239,7 +262,10 @@ export async function runOnce(db: Db, blob: BlobStore, driver: Driver, now: Date
     // The reservation is kept on a crash; the jobs go back for another attempt.
     await db.update(runs).set({ state: "crashed", finishedAt: sql`now()`, sandboxId }).where(eq(runs.id, runId));
     await releaseJobs(db, runId);
-    return { ran: true, more: false, error: e instanceof Error ? e.message : String(e) };
+    // Full detail (harness stderr) goes to the server log; callers get one short line.
+    console.error(`run ${runId} crashed:`, e);
+    const msg = e instanceof Error ? e.message : String(e);
+    return { ran: true, more: false, error: msg.split("\n")[0].slice(0, 200) };
   }
   // Re-read the budget: this run's usage may have crossed a line.
   const still: JobKind[] = [];

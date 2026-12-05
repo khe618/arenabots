@@ -1,5 +1,3 @@
-import { STALE_MINUTES } from "@/lib/queue";
-
 export type DriverOutput = {
   /** Parsed results.json (validated by recordResults). */
   results: unknown;
@@ -27,12 +25,15 @@ export class QuotaError extends Error {
 }
 
 /**
- * Hard ceiling on one driver call. It must stay below the stale-run window (STALE_MINUTES), or a
- * live run could be marked crashed and its jobs handed to another run.
+ * Hard ceiling on one driver call: under the kick function's maxDuration (300 s), and so also under
+ * the stale-run window (STALE_MINUTES). runOnce gives later env calls only the remaining play box,
+ * so a whole run's driver time stays within this ceiling too.
  */
-export const DRIVER_MAX_MS = (STALE_MINUTES - 1) * 60_000;
+export const DRIVER_MAX_MS = 270_000;
+/** Slack after the play box for the series in progress when the box runs out. */
+const SLACK_MS = 90_000;
 
-/** Process / sandbox timeout for a time box: the box plus slack for the last series, capped. */
+/** Process / sandbox timeout for a play box: the box plus slack, capped at DRIVER_MAX_MS (180 s -> 270 s). */
 export function driverTimeoutMs(timeBoxS: number): number {
-  return Math.min(DRIVER_MAX_MS, (timeBoxS + 240) * 1000);
+  return Math.min(DRIVER_MAX_MS, timeBoxS * 1000 + SLACK_MS);
 }

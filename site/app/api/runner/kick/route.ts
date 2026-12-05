@@ -33,7 +33,12 @@ export async function POST(req: Request) {
   if (result.more) {
     after(async () => {
       try {
-        await fetch(new URL("/api/runner/kick", req.url), { method: "POST", headers: { "x-kick-secret": secret! } });
+        // Only make sure the next kick is received; it keeps running server-side after we hang up.
+        await fetch(new URL("/api/runner/kick", req.url), {
+          method: "POST",
+          headers: { "x-kick-secret": secret! },
+          signal: AbortSignal.timeout(5000),
+        });
       } catch {
         // best effort; the heartbeat kicks again
       }
