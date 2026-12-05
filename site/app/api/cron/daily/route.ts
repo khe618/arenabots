@@ -16,8 +16,13 @@ export async function GET(req: Request) {
   if (!bearerOk(req.headers.get("authorization"), process.env.CRON_SECRET)) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
-  const pruned = await prune(await getDb(), getBlob(), new Date());
+  let pruned: number | null = null;
+  try {
+    pruned = (await prune(await getDb(), getBlob(), new Date())).deleted;
+  } catch (e) {
+    console.error("replay prune failed:", e); // the kick still goes out
+  }
   const kickSecret = process.env.KICK_SECRET;
   if (kickSecret) after(() => sendKick(req.url, kickSecret));
-  return Response.json({ pruned: pruned.deleted, kicked: Boolean(kickSecret) });
+  return Response.json({ pruned, kicked: Boolean(kickSecret) });
 }

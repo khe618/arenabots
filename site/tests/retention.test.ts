@@ -77,3 +77,24 @@ describe("retention.prune", () => {
     expect(row.replayPath).toBeNull();
   });
 });
+
+describe("retention.prune with a failing blob store", () => {
+  it("warns and keeps the path when a delete fails", async () => {
+    const { vi } = await import("vitest");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const db = await freshDb();
+    const blob = memoryBlobStore();
+    const a = await addBot(db, { name: "a" });
+    const b = await addBot(db, { name: "b" });
+    const first = await addReplayMatch(db, blob, "background", a.version.id, b.version.id, 0);
+    for (let i = 1; i <= 20; i++) await addReplayMatch(db, blob, "background", a.version.id, b.version.id, i);
+    const failing = { ...blob, del: async () => Promise.reject(new Error("blob down")) };
+    expect((await prune(db, failing, new Date(T0))).deleted).toBe(0);
+    expect(warn).toHaveBeenCalled();
+    const [row] = await db.select().from(matches).where(eq(matches.id, first.id));
+    expect(row.replayPath).not.toBeNull();
+    warn.mockRestore();
+    err.mockRestore();
+  });
+});

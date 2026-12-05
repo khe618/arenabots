@@ -45,6 +45,9 @@ export async function prune(db: Db, blob: BlobStore, now: Date = new Date()): Pr
       console.error(`replay delete failed for ${r.replay_path}:`, e);
     }
   }
+  if (done.length < rows.length) {
+    console.warn(`retention: ${rows.length - done.length} of ${rows.length} replay deletes failed; their paths are kept for the next run`);
+  }
   if (done.length) await db.update(matches).set({ replayPath: null }).where(inArray(matches.id, done));
   return { deleted: done.length };
 }

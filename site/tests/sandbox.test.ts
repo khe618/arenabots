@@ -15,6 +15,8 @@ function fakeSdk(opts: {
   harnessStderr?: string;
   harnessHangs?: boolean;
   createError?: unknown;
+  createDelayMs?: number;
+  getCpu?: number;
   cpu?: number | undefined;
   collected?: Record<string, string>;
 } = {}) {
@@ -22,6 +24,7 @@ function fakeSdk(opts: {
   const done = (exitCode: number, stdout = "", stderr = "") => ({ exitCode, stdout: async () => stdout, stderr: async () => stderr });
   const create: CreateSandbox = async (params) => {
     calls.created = params;
+    if (opts.createDelayMs) await new Promise((r) => setTimeout(r, opts.createDelayMs));
     if (opts.createError) throw opts.createError;
     const handle: SandboxHandle = {
       name: "sbx_test",
@@ -41,6 +44,9 @@ function fakeSdk(opts: {
           return done(0, JSON.stringify(files));
         }
         return done(0);
+      },
+      async getCpu() {
+        return opts.getCpu;
       },
       async stop() {
         calls.stopped++;
@@ -110,6 +116,20 @@ describe("sandboxDriver", () => {
     expect(out.cpuMs % 3).toBe(0);
   });
 
+  it("falls back to the sandbox record's CPU figure after stop", async () => {
+    const { create } = fakeSdk({ cpu: undefined, getCpu: 777 });
+    const out = await sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60);
+    expect(out.cpuMs).toBe(777);
+  });
+
+  it("stops a sandbox whose creation finishes after the driver timed out", async () => {
+    const { create, calls } = fakeSdk({ createDelayMs: 80 });
+    await expect(sandboxDriver({ create, snapshotId: "s", log: () => {}, timeoutMs: 20 }).run(files(), 60)).rejects.toThrow(/timed out/);
+    expect(calls.stopped).toBe(0);
+    await new Promise((r) => setTimeout(r, 150));
+    expect(calls.stopped).toBe(1);
+  });
+
   it("stops the sandbox and throws with the stderr tail when the harness fails", async () => {
     const { create, calls } = fakeSdk({ harnessExit: 1, harnessStderr: "ladder job failed: boom" });
     await expect(sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60)).rejects.toThrow(/exited with 1.*boom/);
@@ -150,13 +170,17 @@ describe("isQuotaError", () => {
   const api = (status: number, message: string) => Object.assign(new Error(message), { response: { status } });
   it("recognises payment-required and quota / usage-limit messages", () => {
     expect(isQuotaError(api(402, "Status code 402 is not ok"))).toBe(true);
-    expect(isQuotaError(api(403, "Status code 403 is not ok: Sandbox usage limit exceeded"))).toBe(true);
+    expect(isQuotaError(api(403, "Status code 403 is not ok: Sandbox usage limit reached"))).toBe(true);
+    expect(isQuotaError(api(403, "Status code 403 is not ok: billing required"))).toBe(true);
     expect(isQuotaError(api(429, "Status code 429 is not ok: monthly quota exceeded"))).toBe(true);
   });
   it("does not treat rate limits, concurrency limits or other failures as quota", () => {
     expect(isQuotaError(api(429, "Status code 429 is not ok"))).toBe(false);
     expect(isQuotaError(api(429, "Status code 429 is not ok: concurrent sandbox limit exceeded"))).toBe(false);
     expect(isQuotaError(api(500, "Status code 500 is not ok"))).toBe(false);
+    expect(isQuotaError(api(429, "Status code 429 is not ok: rate limit exceeded"))).toBe(false);
+    expect(isQuotaError(api(400, "Status code 400 is not ok: vcpus exceeds plan maximum"))).toBe(false);
+    expect(isQuotaError(api(403, "Status code 403 is not ok: spend"))).toBe(false);
     expect(isQuotaError(new Error("network down"))).toBe(false);
     expect(isQuotaError("x")).toBe(false);
   });

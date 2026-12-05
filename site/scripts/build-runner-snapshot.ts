@@ -171,7 +171,8 @@ async function main() {
     await sh(
       sbx,
       "POSIX root tests",
-      `cd ${SRC}/arenabots && ${SANDBOX_PYTHON} -m pytest tests/test_run_as.py tests/test_ladder_job.py -q -rs -p no:cacheprovider --junitxml=/tmp/posix.xml`,
+      // From / with explicit paths: the tests import the installed package, not the source tree.
+      `cd / && ${SANDBOX_PYTHON} -m pytest ${SRC}/arenabots/tests/test_run_as.py ${SRC}/arenabots/tests/test_ladder_job.py -q -rs -p no:cacheprovider --junitxml=/tmp/posix.xml`,
     );
     const report = await sh(
       sbx,
@@ -191,7 +192,7 @@ print(json.dumps(out))'`,
       throw new Error(`POSIX tests: failed ${JSON.stringify(r.failed)}, unexpected skips ${JSON.stringify(badSkips)}, missing passes ${JSON.stringify(missing)}`);
     }
     console.log(`POSIX tests: ${r.passed.length} passed, skipped only ${JSON.stringify(r.skipped)}`);
-    await sh(sbx, "tidy", [UV_ENV, UV_FIND, `rm -rf ${SRC} /tmp/posix.xml /job`, `"$UV" pip uninstall --python ${SANDBOX_PYTHON} pytest || true`, "rm -rf /tmp/uv-cache"].join("\n"));
+    await sh(sbx, "tidy", [UV_ENV, UV_FIND, `rm -rf ${SRC} /tmp/posix.xml /job /tmp/pytest-of-*`, `"$UV" pip uninstall --python ${SANDBOX_PYTHON} pytest || true`, "rm -rf /tmp/uv-cache"].join("\n"));
 
     const snap = await sbx.snapshot({ expiration: 0 });
     snapshotted = true;
@@ -199,7 +200,11 @@ print(json.dumps(out))'`,
     snapshotId = snap.snapshotId;
   } finally {
     if (!snapshotted) await sbx.stop().catch((e) => console.error("stop failed:", e));
-    await meter(sbx.name, creds, Date.now() - t0);
+    try {
+      await meter(sbx.name, creds, Date.now() - t0);
+    } catch (e) {
+      console.error("metering the build failed (record it by hand):", e);
+    }
   }
   console.log(`\nRUNNER_SNAPSHOT_ID=${snapshotId}`);
 }

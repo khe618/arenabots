@@ -22,6 +22,8 @@ export interface SandboxHandle {
     stderr(): Promise<string>;
   }>;
   stop(opts?: { signal?: AbortSignal }): Promise<{ activeCpuDurationMs?: number }>;
+  /** The sandbox record's cumulative active CPU (ms), read after stop when the stop response has none. */
+  getCpu?(): Promise<number | undefined>;
 }
 
 export type CreateSandbox = (params: SandboxCreateParams) => Promise<SandboxHandle>;
@@ -81,23 +83,33 @@ function statusOf(e: unknown): number | undefined {
 
 /**
  * True when sandbox creation was refused for the account's quota / usage limit (the runner then
- * marks the month spent). Plain rate limiting (429 with no quota wording) and concurrency limits
- * are transient and do not count. Unverified against the live API: see the Task 11 report.
+ * marks the month spent): 402, or quota / usage-limit / billing wording. Rate limits, concurrency
+ * limits and other "exceeds" errors are transient and do not count. Unverified against the live API: see the Task 11 report.
  */
 export function isQuotaError(e: unknown): boolean {
   if (!(e instanceof Error)) return false;
   const status = statusOf(e);
   const json = (e as { json?: unknown }).json;
   const text = `${e.message} ${json ? JSON.stringify(json) : ""} ${(e as { text?: unknown }).text ?? ""}`.toLowerCase();
-  if (/concurren/.test(text)) return false;
-  if (status === 402) return true;
   if (status === undefined) return false;
-  return /quota|usage limit|spend|billing|exceed/.test(text);
+  if (status === 402) return true;
+  // Fail toward transient: only explicit quota / usage-limit / billing wording marks the month spent.
+  if (/concurren|rate limit/.test(text)) return false;
+  return /quota|usage limit|billing/.test(text);
 }
 
 async function realCreate(params: SandboxCreateParams): Promise<SandboxHandle> {
   const { Sandbox } = await import("@vercel/sandbox");
-  return (await Sandbox.create(params)) as unknown as SandboxHandle;
+  const sbx = await Sandbox.create(params);
+  return {
+    get name() {
+      return sbx.name;
+    },
+    writeFiles: (files, o) => sbx.writeFiles(files, o),
+    runCommand: (p) => sbx.runCommand(p),
+    stop: (o) => sbx.stop(o),
+    getCpu: async () => (await Sandbox.get({ name: sbx.name, resume: false })).totalActiveCpuDurationMs,
+  };
 }
 
 /**
@@ -155,23 +167,26 @@ export function sandboxDriver(
           }),
         ]);
       let name: string | null = null;
+      let createP: Promise<SandboxHandle> | null = null;
       try {
         try {
-          sbx = await timed(
-            create({
+          createP = create({
               source: { type: "snapshot", snapshotId },
               networkPolicy: "deny-all",
               resources: { vcpus: SANDBOX_VCPUS },
               persistent: false,
               timeout: timeBoxS * 1000 + SANDBOX_SLACK_MS,
               signal,
-            }),
-          );
+            });
+          sbx = await timed(createP);
         } catch (e) {
+          // Timed out while creation was pending: stop the sandbox if it appears later.
+          if (!sbx && createP) createP.then((s) => s.stop().catch(() => {}), () => {});
           if (isQuotaError(e)) throw new QuotaError(`sandbox creation refused: ${(e as Error).message}`);
           throw e;
         }
         name = sbx.name;
+        const handle = sbx;
         mark("createMs");
 
         await timed(
@@ -206,7 +221,14 @@ export function sandboxDriver(
 
         await stop();
         mark("stopMs");
-        const reported = (stopped as { activeCpuDurationMs?: number } | null)?.activeCpuDurationMs;
+        let reported = (stopped as { activeCpuDurationMs?: number } | null)?.activeCpuDurationMs;
+        if (!(typeof reported === "number" && reported > 0) && handle.getCpu) {
+          try {
+            reported = await handle.getCpu();
+          } catch (e) {
+            console.error(`sandbox ${name} CPU lookup failed:`, e);
+          }
+        }
         const cpuMs = typeof reported === "number" && reported > 0 ? Math.round(reported) : Math.round((clock() - t0) * CPU_PER_WALL);
         log(`sandbox ${name} timings ${JSON.stringify({ ...t, totalMs: clock() - t0, cpuMs, cpuReported: typeof reported === "number" })}`);
         return { results, replays, cpuMs, sandboxId: name };
