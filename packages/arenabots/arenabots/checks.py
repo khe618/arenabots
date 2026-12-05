@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import ast
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 MAX_BYTES = 20 * 1024 * 1024
@@ -82,3 +84,41 @@ def static_check(bot_dir: Path) -> list[str]:
         for top in sorted(bad):
             problems.append(f"{rel}: import of {top!r} is not allowed (only the standard library, numpy, onnxruntime, or files in the bot directory)")
     return problems
+
+
+BUDGET_WARN_FRACTION = 0.8
+
+
+def run_check(env, bot_dir: Path, *, run_as=(None, None), limits=None) -> dict:
+    """Static checks, then one match against a house bot. Returns ok, problems and match stats."""
+    from .referee import run_match
+
+    bot = Path(bot_dir)
+    problems = static_check(bot)
+    budget = env.config.match_budget_s
+    info = {"bot_time_s": None, "budget_fraction": None, "timeouts": None, "forfeit": None,
+            "reason": None, "log_tail": None}
+    if not problems:
+        opp = "random" if "random" in env.house_bots else next(iter(env.house_bots))
+        tmp = Path(tempfile.mkdtemp(prefix="arenabots-check-"))
+        try:
+            o = run_match(env, (bot, Path(env.house_bots[opp])), 0, replay_path=None,
+                          log_dir=tmp / "logs", names=("bot", f"house:{opp}"),
+                          run_as=run_as, limits=limits)
+            t = o.bot_time_s[0]
+            info.update(bot_time_s=t, budget_fraction=t / budget, timeouts=o.timeouts[0],
+                        forfeit=o.forfeits[0], reason=o.result.reason)
+            if o.forfeits[0]:
+                problems.append("bot forfeited the match (crashed, hung, or exceeded the time budget)")
+            if o.timeouts[0]:
+                problems.append(f"{o.timeouts[0]} step(s) exceeded the "
+                                f"{env.config.step_hard_limit_s * 1000:.0f} ms hard limit")
+            if t > BUDGET_WARN_FRACTION * budget:
+                problems.append(f"bot used {t:.2f}s of its {budget:.2f}s match budget ({t / budget:.0%}); "
+                                f"the limit for this check is {BUDGET_WARN_FRACTION:.0%}")
+            log = tmp / "logs" / "bot0.log"
+            if problems and log.is_file():
+                info["log_tail"] = log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    return {"ok": not problems, "problems": problems, **info}

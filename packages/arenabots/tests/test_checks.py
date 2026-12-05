@@ -66,3 +66,25 @@ def test_oversize_counts_skipped_dirs(tmp_path):
     ps = static_check(tmp_path)
     assert any("MB" in p for p in ps)
     assert not any("torch" in p for p in ps)
+
+
+def test_run_check_matches_cli():
+    import json
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from arenabots.checks import run_check
+
+    from dummy_env import DummyEnv
+
+    bots = Path(__file__).parent / "bots"
+
+    class CheckEnv(DummyEnv):
+        house_bots = {"random": bots / "good"}
+
+    res = run_check(CheckEnv(), bots / "good")
+    assert res["ok"] is True and res["problems"] == []
+    p = subprocess.run([sys.executable, "-m", "arenabots.cli", "check", str(bots / "good"),
+                        "--env", "tanks", "--json"], capture_output=True, text=True, timeout=300)
+    assert set(json.loads(p.stdout)) == set(res) | {"env", "bot"}

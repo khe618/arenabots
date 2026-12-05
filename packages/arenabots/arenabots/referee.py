@@ -44,7 +44,9 @@ def _start_bots(bots, infos, budget_s) -> list[bool]:
 
 
 def run_match(env, bot_dirs, seed: int, *, replay_path: Path | None, log_dir: Path | None,
-              names: tuple[str, str] = ("A", "B")) -> MatchOutcome:
+              names: tuple[str, str] = ("A", "B"),
+              run_as: tuple[str | None, str | None] = (None, None),
+              limits: dict[str, int] | None = None) -> MatchOutcome:
     cfg = env.config
     match = env.new_match(seed)
     total = [0.0, 0.0]
@@ -63,7 +65,7 @@ def run_match(env, bot_dirs, seed: int, *, replay_path: Path | None, log_dir: Pa
     try:
         for side in (0, 1):
             log = Path(log_dir) / f"bot{side}.log" if log_dir is not None else None
-            bots.append(BotProcess(bot_dirs[side], log))
+            bots.append(BotProcess(bot_dirs[side], log, run_as=run_as[side], limits=limits))
         infos = [
             {"side": s, "env": env.name, "env_version": env.version, "config": asdict(cfg),
              "action_size": env.action_size}
@@ -136,8 +138,11 @@ def run_match(env, bot_dirs, seed: int, *, replay_path: Path | None, log_dir: Pa
 
 
 def run_series(env, bot_dirs, seeds: list[int], *, out_dir: Path | None,
-               names: tuple[str, str] = ("A", "B")) -> list[MatchOutcome]:
-    """Match k swaps sides when k is odd; outcomes are reported in series order (0 = first bot)."""
+               names: tuple[str, str] = ("A", "B"),
+               run_as: tuple[str | None, str | None] = (None, None),
+               limits: dict[str, int] | None = None) -> list[MatchOutcome]:
+    """Match k swaps sides when k is odd; outcomes are reported in series order (0 = first bot).
+    run_as is by side (side 0 always runs as run_as[0], whichever bot is on it)."""
     outcomes = []
     for k, seed in enumerate(seeds):
         swap = k % 2 == 1
@@ -147,7 +152,8 @@ def run_series(env, bot_dirs, seeds: list[int], *, out_dir: Path | None,
             replay = Path(out_dir) / f"match_{k + 1}.json.gz"
             log = Path(out_dir) / "logs" / f"match_{k + 1}"
         o = run_match(env, (bot_dirs[order[0]], bot_dirs[order[1]]), seed, replay_path=replay,
-                      log_dir=log, names=(names[order[0]], names[order[1]]))
+                      log_dir=log, names=(names[order[0]], names[order[1]]),
+                      run_as=run_as, limits=limits)
         o.swapped = swap
         if swap:
             r = o.result

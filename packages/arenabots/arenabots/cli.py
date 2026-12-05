@@ -8,17 +8,15 @@ import argparse
 import json
 import shutil
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 from . import registry
 from .botref import resolve
-from .checks import static_check
-from .referee import run_match, run_series
+from .checks import run_check
+from .referee import run_series
 from .replay import read_replay
 
-BUDGET_WARN_FRACTION = 0.8
 
 
 class CliError(Exception):
@@ -175,34 +173,10 @@ def cmd_eval(args) -> int:
 def cmd_check(args) -> int:
     env = _env(args.env)
     bot = _bot(args.bot, env) if args.bot.startswith("house:") else Path(args.bot)
-    problems = static_check(bot)
-    budget = env.config.match_budget_s
-    info = {"bot_time_s": None, "budget_fraction": None, "timeouts": None, "forfeit": None,
-            "reason": None, "log_tail": None}
-    if not problems:
-        opp = "random" if "random" in env.house_bots else next(iter(env.house_bots))
-        tmp = Path(tempfile.mkdtemp(prefix="arenabots-check-"))
-        try:
-            o = run_match(env, (bot, _bot(f"house:{opp}", env)), 0, replay_path=None,
-                          log_dir=tmp / "logs", names=("bot", f"house:{opp}"))
-            t = o.bot_time_s[0]
-            info.update(bot_time_s=t, budget_fraction=t / budget, timeouts=o.timeouts[0],
-                        forfeit=o.forfeits[0], reason=o.result.reason)
-            if o.forfeits[0]:
-                problems.append("bot forfeited the match (crashed, hung, or exceeded the time budget)")
-            if o.timeouts[0]:
-                problems.append(f"{o.timeouts[0]} step(s) exceeded the "
-                                f"{env.config.step_hard_limit_s * 1000:.0f} ms hard limit")
-            if t > BUDGET_WARN_FRACTION * budget:
-                problems.append(f"bot used {t:.2f}s of its {budget:.2f}s match budget ({t / budget:.0%}); "
-                                f"the limit for this check is {BUDGET_WARN_FRACTION:.0%}")
-            log = tmp / "logs" / "bot0.log"
-            if problems and log.is_file():
-                info["log_tail"] = log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    ok = not problems
-    payload = {"ok": ok, "env": env.name, "bot": args.bot, "problems": problems, **info}
+    res = run_check(env, bot)
+    ok, problems = res["ok"], res["problems"]
+    info = res
+    payload = {"ok": ok, "env": env.name, "bot": args.bot, **{k: v for k, v in res.items() if k != "ok"}}
     if ok:
         human = (f"PASS: {args.bot} used {info['bot_time_s']:.2f}s "
                  f"({info['budget_fraction']:.0%} of budget), no timeouts or forfeits")

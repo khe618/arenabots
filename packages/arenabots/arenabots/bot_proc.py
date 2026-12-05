@@ -29,6 +29,8 @@ from pathlib import Path
 from arenabots import protocol
 
 LOG_CAP_BYTES = 1_000_000
+DEFAULT_LIMITS = {"as": 2 << 30, "nproc": 64, "fsize": 64 << 20, "nofile": 256}
+_RLIMITS = {"as": "RLIMIT_AS", "nproc": "RLIMIT_NPROC", "fsize": "RLIMIT_FSIZE", "nofile": "RLIMIT_NOFILE"}
 SPARE_LINES = 1  # the host may send an init error before it has read anything
 
 
@@ -42,7 +44,22 @@ class _Request:
 
 
 class BotProcess:
-    def __init__(self, bot_dir: Path, log_path: Path | None = None):
+    def __init__(self, bot_dir: Path, log_path: Path | None = None, *,
+                 run_as: str | None = None, limits: dict[str, int] | None = None):
+        if run_as is not None and os.name == "nt":
+            raise ValueError("run_as is only supported on POSIX")
+        preexec = None
+        if limits and os.name != "nt":
+            unknown = set(limits) - set(_RLIMITS)
+            if unknown:
+                raise ValueError(f"unknown limit(s): {sorted(unknown)}")
+            import resource
+
+            pairs = [(getattr(resource, _RLIMITS[k]), int(v)) for k, v in limits.items()]
+
+            def preexec() -> None:
+                for res, v in pairs:
+                    resource.setrlimit(res, (v, v))
         self.bot_dir = Path(bot_dir).resolve()
         self.log_path = Path(log_path) if log_path is not None else None
         self._q: queue.Queue = queue.Queue()  # (msg, or None for EOF; arrival time)
@@ -74,6 +91,8 @@ class BotProcess:
                 cwd=str(self.bot_dir),  # keeps the referee's cwd off the bot's sys.path
                 # Its own process group on POSIX, so _kill takes any children with it.
                 start_new_session=os.name != "nt",
+                **({"user": run_as, "group": run_as, "extra_groups": []} if run_as is not None else {}),
+                **({"preexec_fn": preexec} if preexec is not None else {}),
             )
         except BaseException:
             if log_file is not None:
