@@ -7,11 +7,13 @@
  * 1. Creates a sandbox with network on from the managed Python image.
  * 2. Uploads packages/arenabots and every packages/arenabots-* (sources only; the SDK sends them as
  *    one tar stream).
- * 3. pip-installs them plus onnxruntime into the system Python (world-readable), creates the
- *    users arena0 / arena1 (no home, no login shell) and checks a bot user can import everything
- *    and sees the environment versions in envs.json.
- * 4. Runs the SDK's POSIX root tests (run-as, rlimits, --isolate) as root; fails unless every one
- *    of them ran and passed.
+ * 3. Installs CPython 3.12 with uv under /opt/arenabots/python, makes the venv /opt/arenabots/venv
+ *    (SANDBOX_PYTHON, shared with the driver), installs the packages plus onnxruntime into it and
+ *    makes /opt/arenabots world-readable. Creates the users arena0 / arena1 (no home, no login
+ *    shell) and checks a bot user can import everything with that interpreter and sees the
+ *    environment versions in envs.json.
+ * 4. Runs the SDK's POSIX root tests (run-as, rlimits, --isolate) as root with the venv python;
+ *    fails unless every one of them ran and passed.
  * 5. Snapshots with no expiration and prints the id. Tags {envs, pkgHash} go on the build sandbox
  *    (the SDK's snapshot() takes no tags).
  * 6. With DATABASE_URL set, records one creation and the build's CPU in budget_months.
@@ -22,8 +24,14 @@ import path from "node:path";
 import { Sandbox } from "@vercel/sandbox";
 import { siteRoot } from "@/lib/db/site-root";
 import { envs } from "@/lib/envs";
+import { SANDBOX_PYTHON, SANDBOX_RUNNER_DIR } from "@/lib/runner/sandbox";
 
+/** Base image only: the runner uses its own CPython 3.12 (R15), not the image's Python. */
 const IMAGE = "vercel/sandbox/python:3.14";
+const PYTHON_VERSION = "3.12";
+/** uv keeps the managed CPython under the world-readable runner dir, not root's home. */
+const UV_ENV = `export UV_PYTHON_INSTALL_DIR=${SANDBOX_RUNNER_DIR}/python UV_CACHE_DIR=/tmp/uv-cache UV_NO_CONFIG=1`;
+const UV_FIND = `UV=$(command -v uv || echo ${SANDBOX_RUNNER_DIR}/uv/uv)`;
 const VCPUS = 4;
 const BUILD_TIMEOUT_MS = 30 * 60_000;
 const STAGE = "/tmp/arenabots-src";
@@ -116,15 +124,25 @@ async function main() {
   try {
     await sbx.writeFiles(files.map((f) => ({ path: `${STAGE}/${f.rel}`, content: f.content })));
     await sh(sbx, "move sources", `set -eu; rm -rf ${SRC}; mv ${STAGE} ${SRC}; chown -R root:root ${SRC}; chmod -R a+rX ${SRC}`);
-    await sh(sbx, "python", "set -eu; command -v python3; python3 -V; python3 -c 'import sys, site; print(sys.prefix, site.getsitepackages())'");
     await sh(
       sbx,
-      "pip install",
+      "python 3.12 venv",
       [
         "set -eu",
-        "export PIP_BREAK_SYSTEM_PACKAGES=1 PIP_ROOT_USER_ACTION=ignore PIP_DISABLE_PIP_VERSION_CHECK=1",
         "umask 022",
-        `python3 -m pip install --no-cache-dir ${pkgs.map((p) => `${SRC}/${p}`).join(" ")} onnxruntime pytest`,
+        `mkdir -p ${SANDBOX_RUNNER_DIR}`,
+        UV_ENV,
+        UV_FIND,
+        `if [ ! -x "$UV" ]; then curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=${SANDBOX_RUNNER_DIR}/uv UV_NO_MODIFY_PATH=1 sh; fi`,
+        '"$UV" --version',
+        `"$UV" python install ${PYTHON_VERSION}`,
+        `rm -rf ${SANDBOX_RUNNER_DIR}/venv`,
+        `"$UV" venv --python ${PYTHON_VERSION} --python-preference only-managed ${SANDBOX_RUNNER_DIR}/venv`,
+        `"$UV" pip install --python ${SANDBOX_PYTHON} ${pkgs.map((p) => `${SRC}/${p}`).join(" ")} onnxruntime pytest`,
+        `chmod -R a+rX ${SANDBOX_RUNNER_DIR}`,
+        `${SANDBOX_PYTHON} -V`,
+        `${SANDBOX_PYTHON} -c 'import sys; print(sys.prefix, sys.base_prefix)'`,
+        `readlink -f ${SANDBOX_PYTHON}`,
       ].join("\n"),
     );
     await sh(
@@ -142,7 +160,7 @@ async function main() {
     const versionsOut = await sh(
       sbx,
       "bot user imports",
-      `cd / && sudo -u arena0 env HOME=/nonexistent PYTHONNOUSERSITE=1 python3 -c ` +
+      `cd / && sudo -u arena0 env HOME=/nonexistent PYTHONNOUSERSITE=1 ${SANDBOX_PYTHON} -c ` +
         `'import json, numpy, onnxruntime; from arenabots import registry; ` +
         `print(json.dumps({n: str(registry.get_env(n).version) for n in registry.available()}))'`,
     );
@@ -153,12 +171,12 @@ async function main() {
     await sh(
       sbx,
       "POSIX root tests",
-      `cd ${SRC}/arenabots && python3 -m pytest tests/test_run_as.py tests/test_ladder_job.py -q -rs -p no:cacheprovider --junitxml=/tmp/posix.xml`,
+      `cd ${SRC}/arenabots && ${SANDBOX_PYTHON} -m pytest tests/test_run_as.py tests/test_ladder_job.py -q -rs -p no:cacheprovider --junitxml=/tmp/posix.xml`,
     );
     const report = await sh(
       sbx,
       "test report",
-      `python3 -c '
+      `${SANDBOX_PYTHON} -c '
 import json, xml.etree.ElementTree as ET
 out = {"passed": [], "skipped": [], "failed": []}
 for tc in ET.parse("/tmp/posix.xml").iter("testcase"):
@@ -173,7 +191,7 @@ print(json.dumps(out))'`,
       throw new Error(`POSIX tests: failed ${JSON.stringify(r.failed)}, unexpected skips ${JSON.stringify(badSkips)}, missing passes ${JSON.stringify(missing)}`);
     }
     console.log(`POSIX tests: ${r.passed.length} passed, skipped only ${JSON.stringify(r.skipped)}`);
-    await sh(sbx, "tidy", `set -eu; rm -rf ${SRC} /tmp/posix.xml /job; python3 -m pip uninstall -y -q pytest || true`);
+    await sh(sbx, "tidy", [UV_ENV, UV_FIND, `rm -rf ${SRC} /tmp/posix.xml /job`, `"$UV" pip uninstall --python ${SANDBOX_PYTHON} pytest || true`, "rm -rf /tmp/uv-cache"].join("\n"));
 
     const snap = await sbx.snapshot({ expiration: 0 });
     snapshotted = true;

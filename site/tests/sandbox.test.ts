@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { QuotaError } from "@/lib/runner/driver";
-import { HARNESS_ARGS, isQuotaError, sandboxDriver, type CreateSandbox, type SandboxCreateParams, type SandboxHandle } from "@/lib/runner/sandbox";
+import { HARNESS_ARGS, SANDBOX_PYTHON, isQuotaError, sandboxDriver, type CreateSandbox, type SandboxCreateParams, type SandboxHandle } from "@/lib/runner/sandbox";
 
 type Cmd = { cmd: string; args?: string[]; sudo?: boolean };
 
@@ -30,13 +30,13 @@ function fakeSdk(opts: {
       },
       async runCommand(p) {
         calls.cmds.push({ cmd: p.cmd, args: p.args, sudo: p.sudo });
-        if (p.cmd === "python3" && p.args?.[0] === "-m") {
+        if (p.cmd === SANDBOX_PYTHON && p.args?.[0] === "-m") {
           if (opts.harnessHangs) {
             await new Promise((_, reject) => p.signal?.addEventListener("abort", () => reject(new Error("aborted"))));
           }
           return done(opts.harnessExit ?? 0, "", opts.harnessStderr ?? "");
         }
-        if (p.cmd === "python3" && p.args?.[0] === "-c") {
+        if (p.cmd === SANDBOX_PYTHON && p.args?.[0] === "-c") {
           const files = opts.collected ?? { "results.json": b64(JSON.stringify(RESULTS)), "replays/i1_1.json.gz": b64(new Uint8Array([31, 139, 8])) };
           return done(0, JSON.stringify(files));
         }
@@ -82,7 +82,7 @@ describe("sandboxDriver", () => {
     expect(prep.cmd).toBe("sh");
     const script = prep.args!.join(" ");
     for (const part of ["mv /tmp/job-in /job", "chown -R root:root /job", "chmod 0755 /job", "chmod 0600 /job/job.json"]) expect(script).toContain(part);
-    expect(calls.cmds[1]).toEqual({ cmd: "python3", args: ["-m", "arenabots.ladder_job", "/job", "--isolate"], sudo: true });
+    expect(calls.cmds[1]).toEqual({ cmd: "/opt/arenabots/venv/bin/python", args: ["-m", "arenabots.ladder_job", "/job", "--isolate"], sudo: true });
     expect(HARNESS_ARGS).toEqual(["-m", "arenabots.ladder_job", "/job", "--isolate"]);
     expect(out.results).toEqual(RESULTS);
     expect([...out.replays.keys()]).toEqual(["replays/i1_1.json.gz"]);

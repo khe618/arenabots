@@ -35,7 +35,15 @@ const STDERR_TAIL = 4000;
 const STOP_TIMEOUT_MS = 15_000;
 const STAGING = "/tmp/job-in";
 
-export const HARNESS_ARGS = ["-m", "arenabots.ladder_job", "/job", "--isolate"];
+/** Root of the runner install in the snapshot (world-readable; built by scripts/build-runner-snapshot.ts). */
+export const SANDBOX_RUNNER_DIR = "/opt/arenabots";
+/**
+ * The CPython 3.12 venv interpreter the snapshot builder installs into and the driver runs the
+ * harness with. Bot processes inherit it: bot_proc spawns `sys.executable -m arenabots.bot_host`.
+ */
+export const SANDBOX_PYTHON = `${SANDBOX_RUNNER_DIR}/venv/bin/python`;
+
+export const HARNESS_ARGS =["-m", "arenabots.ladder_job", "/job", "--isolate"];
 
 /**
  * Root-owned /job (R4): 0755 dir, job.json 0600, bot zips root-only. The HTTP file API writes as
@@ -179,13 +187,13 @@ export function sandboxDriver(
         if (prep.exitCode !== 0) throw new Error(`job setup exited with ${prep.exitCode}: ${(await prep.stderr()).slice(-STDERR_TAIL).trim()}`);
         mark("writeMs");
 
-        const run = await timed(sbx.runCommand({ cmd: "python3", args: HARNESS_ARGS, sudo: true, signal }));
+        const run = await timed(sbx.runCommand({ cmd: SANDBOX_PYTHON, args: HARNESS_ARGS, sudo: true, signal }));
         mark("runMs");
         if (run.exitCode !== 0) {
           throw new Error(`ladder job exited with ${run.exitCode}: ${(await run.stderr()).slice(-STDERR_TAIL).trim()}`);
         }
 
-        const col = await timed(sbx.runCommand({ cmd: "python3", args: ["-c", COLLECT_SCRIPT, "/job"], sudo: true, signal }));
+        const col = await timed(sbx.runCommand({ cmd: SANDBOX_PYTHON, args: ["-c", COLLECT_SCRIPT, "/job"], sudo: true, signal }));
         if (col.exitCode !== 0) throw new Error(`reading results exited with ${col.exitCode}: ${(await col.stderr()).slice(-STDERR_TAIL).trim()}`);
         const collected = JSON.parse(await col.stdout()) as Record<string, string>;
         if (!collected["results.json"]) throw new Error("harness wrote no results.json");

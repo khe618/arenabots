@@ -15,4 +15,4 @@ jobs:
     timeout-minutes: 2
     steps:
       - name: Kick the runner
-        run: curl -fsS -X POST -H "x-kick-secret: ${{ secrets.KICK_SECRET }}" "${{ vars.ARENABOTS_URL }}/api/runner/kick"
+        run: curl -fsS --max-time 30 -X POST -H "x-kick-secret: ${{ secrets.KICK_SECRET }}" "${{ vars.ARENABOTS_URL }}/api/runner/kick"
