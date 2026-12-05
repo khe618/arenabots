@@ -1,10 +1,12 @@
 """Ladder job harness: run the matches described by <job_dir>/job.json, write results.json.
 
 Runs inside the no-network sandbox as root (``--isolate``): every bot is extracted afresh per
-match, owned by its own unprivileged user, and removed afterwards. Between matches every process
-of the bot users is killed (the job fails if one survives) and their files under /tmp, /dev/shm
-and /var/tmp are deleted. House bots (``house:<name>``) are trusted package code and run as root,
-in the referee's own user, even under ``--isolate``. Knows nothing about any environment."""
+match, owned by its own unprivileged user, and removed afterwards. Each side's bot runs in its own
+cgroup v2 (one CPU, 2 GiB, 32 tasks) when /sys/fs/cgroup allows it, with single-threaded math
+libraries. Between matches every process of the bot users is killed (if one survives, nothing
+more runs: see run_job) and their files under /tmp, /dev/shm and /var/tmp are deleted. House bots
+(``house:<name>``) are trusted package code and run as root, in the referee's own user, even
+under ``--isolate``. Knows nothing about any environment."""
 from __future__ import annotations
 
 import argparse
@@ -14,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 import zipfile
 from pathlib import PurePosixPath, PureWindowsPath
 from pathlib import Path
@@ -26,6 +29,20 @@ from .referee import run_series_match, series_sides
 MAX_UNZIPPED_BYTES = 25 * 1024 * 1024
 MAX_MEMBERS = 10_000
 USERS = ("arena0", "arena1")
+
+
+class EnvVersionMismatch(RuntimeError):
+    """The job was planned for an env version this install does not have (a stale snapshot)."""
+
+
+class SandboxUnsafe(RuntimeError):
+    """Bot processes could not be cleared: nothing else may run in this sandbox."""
+
+
+EXIT_CRASHED = 1
+EXIT_USAGE = 2
+EXIT_ENV_MISMATCH = 3
+EXIT_UNSAFE = 4  # results.json was written; the items after the failure are `skipped`
 
 
 def _safe_extract(zip_path: Path, dest: Path) -> None:
@@ -148,7 +165,7 @@ def _kill_users(users=USERS, timeout_s: float = 5.0) -> None:
         time.sleep(0.05)
     left = _owned_pids(uids)
     if left:
-        raise RuntimeError(f"sandbox user processes still running after {timeout_s} s: {left[:10]}")
+        raise SandboxUnsafe(f"sandbox user processes still running after {timeout_s} s: {left[:10]}")
 
 
 SHARED_TMP_DIRS = ("/tmp", "/dev/shm", "/var/tmp")
@@ -196,13 +213,6 @@ def _unlink(path: str) -> None:
         pass
 
 
-def _cleanup(job_dir: Path, isolate: bool = False) -> None:
-    if isolate:
-        _kill_users()
-        _remove_user_files(_user_uids(USERS))
-    shutil.rmtree(job_dir / "work", ignore_errors=True)
-
-
 def _lock_down(job_dir: Path) -> None:
     """Bot users must only reach their own work dir: root-only bots/ and replays/, job_dir x-only."""
     os.chmod(job_dir, 0o711)
@@ -215,13 +225,81 @@ def _lock_down(job_dir: Path) -> None:
             os.chmod(d, 0o700)
 
 
-def _run_check_item(job_dir, env, item, isolate) -> dict:
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+CGROUP_CONTROLLERS = ("cpu", "memory", "pids")
+# Per bot: one CPU (quota = period), 2 GiB of memory, 32 tasks.
+CGROUP_LIMITS = {"cpu.max": "100000 100000", "memory.max": str(2 << 30), "pids.max": "32"}
+
+
+def _enable_controllers(cg: Path) -> None:
+    have = set((cg / "cgroup.subtree_control").read_text().split())
+    missing = [c for c in CGROUP_CONTROLLERS if c not in have]
+    if missing:
+        (cg / "cgroup.subtree_control").write_text(" ".join("+" + c for c in missing))
+
+
+def _setup_cgroups(root: Path = CGROUP_ROOT) -> tuple[Path, Path] | None:
+    """Best effort: one cgroup v2 per side under <root>/arenabots, each capped at one CPU, 2 GiB
+    and 32 tasks. None (and the job runs on rlimits alone) when <root> is not a writable cgroup2
+    mount with the cpu, memory and pids controllers, or any step fails."""
+    try:
+        if not (root / "cgroup.controllers").is_file() or not os.access(root, os.W_OK):
+            return None
+        if not set(CGROUP_CONTROLLERS) <= set((root / "cgroup.controllers").read_text().split()):
+            return None
+        _enable_controllers(root)
+        base = root / "arenabots"
+        base.mkdir(exist_ok=True)
+        _enable_controllers(base)
+        out = []
+        for user in USERS:
+            cg = base / user
+            cg.mkdir(exist_ok=True)
+            for name, value in CGROUP_LIMITS.items():
+                (cg / name).write_text(value)
+            out.append(cg)
+        return out[0], out[1]
+    except OSError:
+        return None
+
+
+def _kill_cgroups(cgroups) -> None:
+    """SIGKILL everything in the bots' cgroups (cgroup.kill when the kernel has it)."""
+    import signal
+    for cg in cgroups or ():
+        try:
+            if (cg / "cgroup.kill").exists():
+                (cg / "cgroup.kill").write_text("1")
+                continue
+        except OSError:
+            pass
+        try:
+            pids = [int(x) for x in (cg / "cgroup.procs").read_text().split()]
+        except (OSError, ValueError):
+            continue
+        for pid in pids:
+            try:
+                os.kill(pid, getattr(signal, "SIGKILL", 9))
+            except OSError:
+                pass
+
+
+def _cleanup(job_dir: Path, isolate: bool = False, cgroups=None) -> None:
+    if isolate:
+        _kill_cgroups(cgroups)
+        _kill_users()
+        _remove_user_files(_user_uids(USERS))
+    shutil.rmtree(job_dir / "work", ignore_errors=True)
+
+
+def _run_check_item(job_dir, env, item, isolate, cgroups=None) -> dict:
     try:
         bot, user = _prepare(job_dir, item["bot"], env, 0, isolate)
         rep = run_check(env, bot, run_as=(user, None),
-                        limits=DEFAULT_LIMITS if isolate else None)
+                        limits=DEFAULT_LIMITS if isolate else None,
+                        cgroups=cgroups or (None, None))
     finally:
-        _cleanup(job_dir, isolate)
+        _cleanup(job_dir, isolate, cgroups)
     problems = rep["problems"]
     return {"id": item["id"], "kind": "check", "status": "done", "ok": rep["ok"],
             "problems": problems,
@@ -229,7 +307,7 @@ def _run_check_item(job_dir, env, item, isolate) -> dict:
                                            "forfeit", "reason", "log_tail")}}
 
 
-def _run_series_item(job_dir, env, item, isolate) -> dict:
+def _run_series_item(job_dir, env, item, isolate, cgroups=None) -> dict:
     refs, names = item["bots"], tuple(item.get("names") or ("A", "B"))
     matches = []
     for k, seed in enumerate(item["seeds"]):
@@ -244,9 +322,10 @@ def _run_series_item(job_dir, env, item, isolate) -> dict:
             o = run_series_match(env, by_series, k, seed, out_dir=None, names=names,
                                  run_as=(prepared[0][1], prepared[1][1]),
                                  limits=DEFAULT_LIMITS if isolate else None,
-                                 replay_path=job_dir / replay_rel, include_seed=False)
+                                 replay_path=job_dir / replay_rel, include_seed=False,
+                                 cgroups=cgroups or (None, None))
         finally:
-            _cleanup(job_dir, isolate)
+            _cleanup(job_dir, isolate, cgroups)
         matches.append({"k": k + 1, "winner": o.result.winner, "reason": o.result.reason,
                         "swapped": o.swapped, "stats": o.result.stats,
                         "bot_time_s": list(o.bot_time_s), "timeouts": list(o.timeouts),
@@ -254,39 +333,102 @@ def _run_series_item(job_dir, env, item, isolate) -> dict:
     return {"id": item["id"], "kind": "series", "status": "done", "matches": matches}
 
 
-def run_job(job_dir: Path, *, isolate: bool) -> dict:
+def _short_error(e: BaseException, item: dict) -> str:
+    """One line for results.json: exception type and the start of its message, seeds masked."""
+    msg = (str(e).splitlines() or [""])[0]
+    for seed in item.get("seeds") or ():
+        msg = msg.replace(str(seed), "<seed>")
+    return f"{type(e).__name__}: {msg}"[:200].rstrip(": ")
+
+
+def _error_item(item: dict, e: BaseException) -> dict:
+    out = {"id": item["id"], "kind": item["kind"], "status": "error", "error": _short_error(e, item)}
+    if item["kind"] == "series":
+        out["matches"] = []
+    return out
+
+
+def _skipped_item(item: dict) -> dict:
+    out = {"id": item["id"], "kind": item["kind"], "status": "skipped"}
+    if item["kind"] == "series":
+        out["matches"] = []
+    return out
+
+
+def run_job(job_dir: Path, *, isolate: bool, cgroup_root: Path = CGROUP_ROOT) -> dict:
+    """Runs the job and writes results.json (contract below). One item failing does not stop the
+    others: it is reported as an `error` item and the job goes on. Only a sandbox that can no
+    longer be cleaned (bot processes that survive SIGKILL) stops it: results.json is still
+    written, every item not yet started is `skipped`, and SandboxUnsafe is raised. A job planned
+    for another env version raises EnvVersionMismatch before anything runs (no results.json).
+
+    results.json: {"elapsed_s": float, "cgroups": bool, "items": [...]} in job order, where
+      check  = {"id", "kind": "check", "status": "done", "ok", "problems", "report"}
+      series = {"id", "kind": "series", "status": "done", "matches": [...]}
+               match = {"k", "winner", "reason", "swapped", "stats", "bot_time_s", "timeouts",
+                        "forfeits", "replay"}
+      either kind may instead be {"id", "kind", "status": "skipped"} (time box, or after an
+      unsafe failure; series also carry "matches": []) or {"id", "kind", "status": "error",
+      "error": short message} (series also carry "matches": []; partial matches are dropped).
+    "cgroups" says whether the bots ran in per-bot cgroups (isolate mode, writable cgroup2)."""
     start = time.monotonic()
     job_dir = Path(job_dir)
     job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
     env = registry.get_env(job["env"])
     if str(env.version) != str(job["env_version"]):
-        raise RuntimeError(f"env_version mismatch for {job['env']}: job has "
-                           f"{job['env_version']!r}, installed is {env.version!r}")
+        raise EnvVersionMismatch(f"env_version mismatch for {job['env']}: job has "
+                                 f"{job['env_version']!r}, installed is {env.version!r}")
+    cgroups = None
     if isolate:
         _lock_down(job_dir)
+        cgroups = _setup_cgroups(cgroup_root)
     time_box = job.get("time_box_s", 180)
     results: dict[str, dict] = {}
     items = job["items"]
-    for item in items:  # checks always run first
-        if item["kind"] == "check":
-            results[item["id"]] = _run_check_item(job_dir, env, item, isolate)
+    unsafe: SandboxUnsafe | None = None
+
+    def guarded(item, fn) -> dict:
+        nonlocal unsafe
+        try:
+            out = fn(job_dir, env, item, isolate, cgroups)
+        except SandboxUnsafe as e:
+            unsafe = e
+            return _error_item(item, e)
+        except Exception as e:
+            print(f"item {item['id']} failed:", file=sys.stderr)
+            traceback.print_exc()
+            out = _error_item(item, e)
+            try:
+                _cleanup(job_dir, isolate, cgroups)
+            except SandboxUnsafe as e2:
+                unsafe = e2
+        return out
+
+    # checks always run first
+    for item in items:
+        if item["kind"] != "check":
+            continue
+        results[item["id"]] = _skipped_item(item) if unsafe else guarded(item, _run_check_item)
     ran_series = False
     for item in items:
         if item["kind"] != "series":
             continue
-        if ran_series and time.monotonic() - start > time_box:
-            results[item["id"]] = {"id": item["id"], "kind": "series", "status": "skipped",
-                                   "matches": []}
+        if unsafe or (ran_series and time.monotonic() - start > time_box):
+            results[item["id"]] = _skipped_item(item)
             continue
-        results[item["id"]] = _run_series_item(job_dir, env, item, isolate)
+        results[item["id"]] = guarded(item, _run_series_item)
         ran_series = True
-    out = {"elapsed_s": round(time.monotonic() - start, 3),
+    out = {"elapsed_s": round(time.monotonic() - start, 3), "cgroups": cgroups is not None,
            "items": [results[i["id"]] for i in items]}
     (job_dir / "results.json").write_text(json.dumps(out), encoding="utf-8")
+    if unsafe is not None:
+        raise unsafe
     return out
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Exit codes: 0 done; 1 crashed (no results.json); 2 usage; 3 env version mismatch (the
+    runner snapshot is stale; no results.json); 4 sandbox unsafe (results.json written)."""
     ap = argparse.ArgumentParser(prog="arenabots.ladder_job")
     ap.add_argument("job_dir", type=Path)
     ap.add_argument("--isolate", action="store_true",
@@ -294,12 +436,18 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.isolate and (os.name == "nt" or os.geteuid() != 0):
         print("--isolate requires POSIX and root", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
     try:
         run_job(args.job_dir, isolate=args.isolate)
+    except EnvVersionMismatch as e:
+        print(f"ladder job refused: {e}", file=sys.stderr)
+        return EXIT_ENV_MISMATCH
+    except SandboxUnsafe as e:
+        print(f"ladder job stopped, sandbox unsafe: {e}", file=sys.stderr)
+        return EXIT_UNSAFE
     except Exception as e:
         print(f"ladder job failed: {type(e).__name__}: {e}", file=sys.stderr)
-        return 1
+        return EXIT_CRASHED
     return 0
 
 

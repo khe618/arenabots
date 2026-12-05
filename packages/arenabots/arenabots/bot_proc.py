@@ -29,7 +29,10 @@ from pathlib import Path
 from arenabots import protocol
 
 LOG_CAP_BYTES = 1_000_000
-DEFAULT_LIMITS = {"as": 2 << 30, "nproc": 64, "fsize": 64 << 20, "nofile": 256}
+DEFAULT_LIMITS = {"as": 2 << 30, "nproc": 16, "fsize": 64 << 20, "nofile": 256}
+# Math libraries a bot may use start one thread per core by default; a limited (sandboxed) bot
+# gets one, so neither side can crowd the other off the shared CPUs with a thread pool.
+THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS")
 _RLIMITS = {"as": "RLIMIT_AS", "nproc": "RLIMIT_NPROC", "fsize": "RLIMIT_FSIZE", "nofile": "RLIMIT_NOFILE"}
 SPARE_LINES = 1  # the host may send an init error before it has read anything
 
@@ -43,18 +46,34 @@ class _Request:
         self.writer_idle = writer_idle  # nothing else was queued or being written at hand-over
 
 
-def _child_env(run_as: str | None) -> dict[str, str]:
+def _child_env(run_as: str | None, limited: bool = False) -> dict[str, str]:
     """The bot's environment. A bot run as a sandbox user also gets no user site-packages, no
-    .pyc writes and a HOME that does not exist (never root's)."""
+    .pyc writes and a HOME that does not exist (never root's). A limited bot (run with resource
+    limits, i.e. in the ladder sandbox) gets single-threaded math libraries."""
     env = dict(os.environ, PYTHONUNBUFFERED="1")
     if run_as is not None:
         env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HOME="/nonexistent")
+    if limited:
+        env.update({k: "1" for k in THREAD_ENV})
     return env
+
+
+def join_cgroup(cgroup: str | os.PathLike | None, pid: int) -> bool:
+    """Best effort: move `pid` into the cgroup v2 directory `cgroup`. False when it could not."""
+    if cgroup is None:
+        return False
+    try:
+        with open(os.path.join(cgroup, "cgroup.procs"), "w") as f:
+            f.write(str(pid))
+        return True
+    except OSError:
+        return False
 
 
 class BotProcess:
     def __init__(self, bot_dir: Path, log_path: Path | None = None, *,
-                 run_as: str | None = None, limits: dict[str, int] | None = None):
+                 run_as: str | None = None, limits: dict[str, int] | None = None,
+                 cgroup: str | os.PathLike | None = None):
         if run_as is not None and os.name == "nt":
             raise ValueError("run_as is only supported on POSIX")
         preexec = None
@@ -83,7 +102,7 @@ class BotProcess:
         self._enqueued = 0  # items put on _wq (referee thread only)
         self._written = 0  # items fully written, or abandoned on a write error (writer only)
         self._threads: list[threading.Thread] = []
-        env = _child_env(run_as)
+        env = _child_env(run_as, limited=bool(limits))
         # Open the log here so a bad path surfaces to the caller instead of silently
         # leaving stderr undrained (which would block the child in print()).
         log_file = open(self.log_path, "wb") if self.log_path is not None else None
@@ -107,6 +126,9 @@ class BotProcess:
             if log_file is not None:
                 log_file.close()
             raise
+        # Into its cgroup before the referee sends anything: exec has just happened, so the
+        # interpreter is still starting and the bot's own code has not run yet.
+        self.in_cgroup = join_cgroup(cgroup, self._proc.pid)
         self._writer = self._spawn(self._write_stdin)
         self._spawn(self._read_stdout)
         if log_file is not None:

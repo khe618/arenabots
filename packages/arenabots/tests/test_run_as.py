@@ -39,7 +39,7 @@ def test_run_as_rejected_on_windows():
 
 
 def test_default_limits_shape():
-    assert DEFAULT_LIMITS == {"as": 2 << 30, "nproc": 64, "fsize": 64 << 20, "nofile": 256}
+    assert DEFAULT_LIMITS == {"as": 2 << 30, "nproc": 16, "fsize": 64 << 20, "nofile": 256}
 
 
 @pytest.fixture

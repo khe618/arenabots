@@ -89,7 +89,7 @@ def static_check(bot_dir: Path) -> list[str]:
 BUDGET_WARN_FRACTION = 0.8
 
 
-def run_check(env, bot_dir: Path, *, run_as=(None, None), limits=None) -> dict:
+def run_check(env, bot_dir: Path, *, run_as=(None, None), limits=None, cgroups=(None, None)) -> dict:
     """Static checks, then one match against a house bot. Returns ok, problems and match stats."""
     from .referee import run_match
 
@@ -104,7 +104,7 @@ def run_check(env, bot_dir: Path, *, run_as=(None, None), limits=None) -> dict:
         try:
             o = run_match(env, (bot, Path(env.house_bots[opp])), 0, replay_path=None,
                           log_dir=tmp / "logs", names=("bot", f"house:{opp}"),
-                          run_as=run_as, limits=limits)
+                          run_as=run_as, limits=limits, cgroups=cgroups)
             t = o.bot_time_s[0]
             info.update(bot_time_s=t, budget_fraction=t / budget, timeouts=o.timeouts[0],
                         forfeit=o.forfeits[0], reason=o.result.reason)

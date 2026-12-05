@@ -316,3 +316,19 @@ def test_child_env_isolated_and_local():
     assert iso["PYTHONNOUSERSITE"] == "1"
     assert iso["PYTHONDONTWRITEBYTECODE"] == "1"
     assert iso["HOME"] == "/nonexistent"
+
+
+def test_child_env_limited_is_single_threaded():
+    from arenabots.bot_proc import THREAD_ENV, _child_env
+    limited = _child_env(None, limited=True)
+    assert all(limited[k] == "1" for k in THREAD_ENV)
+    assert "OPENBLAS_NUM_THREADS" in THREAD_ENV and "OMP_NUM_THREADS" in THREAD_ENV
+
+
+def test_join_cgroup_writes_pid(tmp_path):
+    from arenabots.bot_proc import join_cgroup
+    (tmp_path / "cgroup.procs").write_text("")
+    assert join_cgroup(tmp_path, 4242) is True
+    assert (tmp_path / "cgroup.procs").read_text() == "4242"
+    assert join_cgroup(tmp_path / "missing", 1) is False
+    assert join_cgroup(None, 1) is False

@@ -112,7 +112,7 @@ def test_bad_zip_is_a_forfeit_not_a_crash(tmp_path):
 
 def test_env_version_mismatch_fails(tmp_path, capsys):
     write_job(tmp_path, [], env_version="999")
-    assert main([str(tmp_path)]) != 0
+    assert main([str(tmp_path)]) == 3
     assert "env_version" in capsys.readouterr().err
     assert not (tmp_path / "results.json").exists()
 
@@ -265,3 +265,127 @@ def test_isolate_cleanup_removes_arena_tmp_files_and_processes():
         import shutil
         shutil.rmtree(job, ignore_errors=True)
         shutil.rmtree(planted, ignore_errors=True)
+
+
+def test_failing_series_is_an_error_item_and_the_job_goes_on(tmp_path, monkeypatch, capsys):
+    from arenabots import ladder_job
+    a = zip_bot(tmp_path, "a", "good")
+    items = [{"id": f"s{i}", "kind": "series", "bots": [a, a], "names": ["A", "B"],
+              "seeds": [1234567 + i, 7654321]} for i in range(3)]
+    write_job(tmp_path, items)
+    real = ladder_job._run_series_item
+
+    def flaky(job_dir, env, item, isolate, cgroups=None):
+        if item["id"] == "s1":
+            raise RuntimeError(f"boom with seed {item['seeds'][0]}\nsecond line")
+        return real(job_dir, env, item, isolate, cgroups)
+
+    monkeypatch.setattr(ladder_job, "_run_series_item", flaky)
+    assert main([str(tmp_path)]) == 0
+    res = json.loads((tmp_path / "results.json").read_text())
+    assert [i["status"] for i in res["items"]] == ["done", "error", "done"]
+    err = res["items"][1]
+    assert err["matches"] == [] and err["error"].startswith("RuntimeError: boom")
+    assert "1234568" not in err["error"] and "second line" not in err["error"]
+    assert res["cgroups"] is False
+    assert not (tmp_path / "work").exists()
+
+
+def test_failing_check_is_an_error_item(tmp_path, monkeypatch):
+    from arenabots import ladder_job
+    good = zip_bot(tmp_path, "good", "good")
+    write_job(tmp_path, [{"id": "c1", "kind": "check", "bot": good},
+                         {"id": "s1", "kind": "series", "bots": [good, good], "seeds": [1]}])
+    monkeypatch.setattr(ladder_job, "run_check", lambda *a, **k: 1 / 0)
+    res = run_job(tmp_path, isolate=False)
+    assert res["items"][0] == {"id": "c1", "kind": "check", "status": "error",
+                               "error": "ZeroDivisionError: division by zero"}
+    assert res["items"][1]["status"] == "done"
+
+
+def test_unsafe_sandbox_stops_the_job_but_writes_results(tmp_path, monkeypatch):
+    from arenabots import ladder_job
+    a = zip_bot(tmp_path, "a", "good")
+    items = [{"id": f"s{i}", "kind": "series", "bots": [a, a], "seeds": [1]} for i in range(3)]
+    write_job(tmp_path, items)
+
+    def stuck(job_dir, isolate=False, cgroups=None):
+        raise ladder_job.SandboxUnsafe("arena0 processes survive")
+
+    monkeypatch.setattr(ladder_job, "_cleanup", stuck)
+    assert main([str(tmp_path)]) == 4
+    res = json.loads((tmp_path / "results.json").read_text())
+    assert [i["status"] for i in res["items"]] == ["error", "skipped", "skipped"]
+    assert res["items"][1]["matches"] == []
+
+
+def _fake_cgroup_root(tmp_path, controllers="cpu memory pids io"):
+    root = tmp_path / "cg"
+    root.mkdir()
+    (root / "cgroup.controllers").write_text(controllers)
+    (root / "cgroup.subtree_control").write_text("io")
+    # mkdir of a real cgroup creates its control files; the fake pre-creates the parent's
+    (root / "arenabots").mkdir()
+    (root / "arenabots" / "cgroup.subtree_control").write_text("")
+    return root
+
+
+def test_setup_cgroups_writes_limits(tmp_path):
+    from arenabots import ladder_job
+    root = _fake_cgroup_root(tmp_path)
+    cgs = ladder_job._setup_cgroups(root)
+    assert cgs == (root / "arenabots" / "arena0", root / "arenabots" / "arena1")
+    assert (root / "cgroup.subtree_control").read_text() == "+cpu +memory +pids"
+    assert (root / "arenabots" / "cgroup.subtree_control").read_text() == "+cpu +memory +pids"
+    for cg in cgs:
+        assert (cg / "cpu.max").read_text() == "100000 100000"
+        assert (cg / "memory.max").read_text() == str(2 << 30)
+        assert (cg / "pids.max").read_text() == "32"
+
+
+def test_setup_cgroups_declines_without_cgroup2_or_controllers(tmp_path):
+    from arenabots import ladder_job
+    assert ladder_job._setup_cgroups(tmp_path / "missing") is None
+    assert ladder_job._setup_cgroups(_fake_cgroup_root(tmp_path, "cpu pids")) is None
+
+
+def test_kill_cgroups_uses_cgroup_kill(tmp_path):
+    from arenabots import ladder_job
+    cg = tmp_path / "arena0"
+    cg.mkdir()
+    (cg / "cgroup.kill").write_text("0")
+    ladder_job._kill_cgroups([cg, tmp_path / "gone"])
+    assert (cg / "cgroup.kill").read_text() == "1"
+
+
+def test_cleanup_isolated_kills_cgroups_first(tmp_path, monkeypatch):
+    from arenabots import ladder_job
+    seen = []
+    monkeypatch.setattr(ladder_job, "_kill_cgroups", lambda cgs: seen.append(("cg", cgs)))
+    monkeypatch.setattr(ladder_job, "_kill_users", lambda users=ladder_job.USERS: seen.append("kill"))
+    monkeypatch.setattr(ladder_job, "_user_uids", lambda users: set())
+    monkeypatch.setattr(ladder_job, "_remove_user_files", lambda uids, roots=None: None)
+    ladder_job._cleanup(tmp_path, isolate=True, cgroups=("a", "b"))
+    assert seen == [("cg", ("a", "b")), "kill"]
+
+
+def _writable_cgroup2():
+    root = Path("/sys/fs/cgroup")
+    return (os.name != "nt" and os.geteuid() == 0 and (root / "cgroup.controllers").is_file()
+            and os.access(root, os.W_OK))
+
+
+@pytest.mark.skipif(not _writable_cgroup2(), reason="needs root and a writable cgroup2 mount")
+def test_bot_runs_in_its_cgroup():
+    from arenabots import ladder_job
+    from arenabots.bot_proc import BotProcess
+    cgs = ladder_job._setup_cgroups()
+    if cgs is None:
+        pytest.skip("cgroup controllers unavailable here")
+    with BotProcess(BOTS / "good", None, limits={"nofile": 256}, cgroup=cgs[1]) as bot:
+        assert bot.in_cgroup
+        text = Path(f"/proc/{bot._proc.pid}/cgroup").read_text()
+        assert "/arenabots/arena1" in text
+        env = Path(f"/proc/{bot._proc.pid}/environ").read_bytes().split(b"\0")
+        assert b"OMP_NUM_THREADS=1" in env
+    ladder_job._kill_cgroups(cgs)
