@@ -79,7 +79,7 @@ async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> 
  * Turns one env's claimed jobs into a harness job. Jobs that can no longer be played (version gone
  * from the queue, stale background pair) are closed here. Placement versions move to `placing`.
  */
-async function buildPlan(db: Db, blob: BlobStore, runId: string, env: string, envJobs: Job[]) {
+async function buildPlan(db: Db, blob: BlobStore, runId: string, env: string, envJobs: Job[], timeBoxS: number) {
   const info = getEnv(env);
   const items: PlannedItem[] = [];
   const playable: Job[] = [];
@@ -149,7 +149,7 @@ async function buildPlan(db: Db, blob: BlobStore, runId: string, env: string, en
   const job = {
     env,
     env_version: info.version,
-    time_box_s: TIME_BOX_S,
+    time_box_s: timeBoxS,
     items: items.map((it) =>
       it.kind === "check"
         ? { id: it.id, kind: "check", bot: ref(v(it.versionId)) }
@@ -230,7 +230,7 @@ export async function runOnce(
         await releaseUnplayed(db, runId, envJobs);
         continue;
       }
-      const { plan, files, matchCount, playable } = await buildPlan(db, blob, runId, env, envJobs);
+      const { plan, files, matchCount, playable } = await buildPlan(db, blob, runId, env, envJobs, Math.floor(boxS));
       if (!playable.length) continue;
       let results: unknown = { items: [] };
       let replays = new Map<string, Uint8Array>();

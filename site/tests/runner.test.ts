@@ -195,7 +195,10 @@ describe("runner with a fake driver", () => {
     }
   });
 
-  it("concurrent runs sharing a house opponent chain their rating updates (no overwrite)", async () => {
+  // Two runs sharing a house opponent, recorded one after the other. PGlite has one connection, so
+  // this cannot interleave the transactions and exercise the FOR UPDATE lock itself; it checks the
+  // ratings and that the shared version's rating-event chain is continuous.
+  it("ratings of a house opponent shared by two runs form a continuous chain", async () => {
     const { db } = await setup();
     const [house] = await db.select().from(bots).where(eq(bots.isHouse, true)).limit(1);
     const houseV = house.activeVersionId!;
@@ -262,6 +265,7 @@ describe("runner with a fake driver", () => {
     expect(r.error).toBeUndefined();
     expect(seen).toHaveLength(1);
     expect(seen[0].timeBoxS).toBe(TIME_BOX_S);
+    for (const call of seen) expect((call.job as unknown as { time_box_s: number }).time_box_s).toBe(call.timeBoxS);
     expect((await version(db, versionId)).state).toBe("active");
     const [other] = await db.select().from(jobs).where(eq(jobs.env, "zz-second-env"));
     expect(other).toMatchObject({ state: "queued", attempts: 0, runId: null, claimedAt: null });

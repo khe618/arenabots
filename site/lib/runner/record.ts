@@ -77,9 +77,10 @@ export async function recordResults(
   const byId = parseResults(results);
   const uploads: ReplayUpload[] = [];
   await db.transaction(async (tx) => {
-    // Lock every version this plan touches (in id order, so concurrent runs sharing opponents such
-    // as house bots cannot deadlock) and rate from the locked rows: a concurrent run's committed
-    // update is always read, never overwritten.
+    // Lock, in one id-ordered statement, every version this plan touches plus the currently active
+    // versions of each placement version's bot (which activation may retire). Concurrent runs that
+    // share opponents such as house bots therefore cannot deadlock, and rating reads the locked
+    // rows: a concurrent run's committed update is always read, never overwritten.
     const touched = new Set<string>();
     for (const it of run.items) {
       if (it.kind === "check") touched.add(it.versionId);
@@ -88,12 +89,19 @@ export async function recordResults(
         touched.add(it.versionB);
       }
     }
+    const placementIds = runJobs
+      .filter((j) => j.kind === "placement")
+      .map((j) => (j.payload as { versionId: string }).versionId);
+    for (const id of placementIds) touched.add(id);
     const ratings = new Map<string, Rating>();
     if (touched.size) {
+      const activeOfPlacedBots = placementIds.length
+        ? sql`or (${botVersions.state} = 'active' and ${botVersions.botId} in (select bot_id from bot_versions where id in (${sql.join(placementIds.map((id) => sql`${id}::uuid`), sql`, `)})))`
+        : sql``;
       const locked = await tx
         .select({ id: botVersions.id, mu: botVersions.mu, sigma: botVersions.sigma })
         .from(botVersions)
-        .where(inArray(botVersions.id, [...touched]))
+        .where(sql`${inArray(botVersions.id, [...touched])} ${activeOfPlacedBots}`)
         .orderBy(botVersions.id)
         .for("update");
       for (const v of locked) ratings.set(v.id, { mu: v.mu, sigma: v.sigma });
