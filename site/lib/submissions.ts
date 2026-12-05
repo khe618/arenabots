@@ -102,13 +102,17 @@ export async function handleFinalize(db: Db, blob: BlobStore, req: Request, vers
   const head = await blob.head(v.v.blobPath ?? `bots/${versionId}.zip`);
   if (!head) return bad("upload not found; upload the zip before finalizing");
   if (head.size !== v.v.size) return bad(`uploaded size ${head.size} does not match declared size ${v.v.size}`);
-  const claimed = await db
-    .update(botVersions)
-    .set({ state: "queued" })
-    .where(and(eq(botVersions.id, versionId), eq(botVersions.state, "uploaded")))
-    .returning({ id: botVersions.id });
-  if (!claimed.length) return notFound();
-  await enqueuePlacement(db, versionId);
+  // Claim the version and enqueue its placement atomically: never a queued version without a job.
+  const claimed = await db.transaction(async (tx) => {
+    const rows = await tx
+      .update(botVersions)
+      .set({ state: "queued" })
+      .where(and(eq(botVersions.id, versionId), eq(botVersions.state, "uploaded")))
+      .returning({ id: botVersions.id });
+    if (rows.length) await enqueuePlacement(tx, versionId);
+    return rows.length > 0;
+  });
+  if (!claimed) return notFound();
   return json({ state: "queued", notice: await budgetNotice(db, now) });
 }
 
