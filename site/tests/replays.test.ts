@@ -18,17 +18,18 @@ async function setup(replayPath: string | null) {
 }
 
 describe("serveReplay", () => {
-  it("returns the gzip bytes with the exact headers", async () => {
+  it("returns the decompressed JSON with the exact headers", async () => {
     const { db, m } = await setup("replays/p.json.gz");
     const blob = memoryBlobStore();
-    const bytes = new Uint8Array(gzipSync(Buffer.from('{"frames":[]}')));
+    const json = '{"frames":[]}';
+    const bytes = new Uint8Array(gzipSync(Buffer.from(json)));
     await blob.put("replays/p.json.gz", bytes);
     const res = await serveReplay(db, blob, m.id);
     expect(res.status).toBe(200);
-    expect(res.headers.get("content-encoding")).toBe("gzip");
+    expect(res.headers.get("content-encoding")).toBeNull();
     expect(res.headers.get("content-type")).toBe("application/json");
     expect(res.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
-    expect(new Uint8Array(await res.arrayBuffer())).toEqual(bytes);
+    expect(await res.text()).toBe(json);
   });
   it("404 when replayPath is null", async () => {
     const { db, m } = await setup(null);
