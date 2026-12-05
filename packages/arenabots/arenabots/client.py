@@ -44,6 +44,10 @@ def save_token(token: str) -> None:
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(json.dumps({"token": token}))
+    try:
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
 
 
 def load_token() -> str:
@@ -66,8 +70,10 @@ def _request(method: str, url: str, headers: dict, body: bytes | None = None) ->
             status, raw = e.code, e.read()
         except urllib.error.URLError as e:
             raise ClientError(f"cannot reach {url}: {e.reason}") from None
-    except (OSError, ValueError, http.client.HTTPException) as e:
-        raise ClientError(f"request to {url} failed: {type(e).__name__}: {e}") from None
+    except ValueError:  # message may embed the Authorization header, so never include it
+        raise ClientError("invalid request (bad URL or token)") from None
+    except (OSError, http.client.HTTPException) as e:
+        raise ClientError(f"request to {url} failed: {type(e).__name__}") from None
     try:
         data = json.loads(raw) if raw else {}
     except ValueError:

@@ -231,7 +231,7 @@ def _logged_in_call(fn):
 
 
 def cmd_login(args) -> int:
-    _logged_in_call(lambda: client.api("GET", "/api/me/bots", args.token))
+    _logged_in_call(lambda: client.need(client.api("GET", "/api/me/bots", args.token), "bots"))
     client.save_token(args.token)
     url = client.site_url()
     _emit(args, {"ok": True, "url": url}, f"logged in to {url}")
@@ -249,7 +249,10 @@ def cmd_submit(args) -> int:
         human = "check FAILED, nothing submitted:\n" + "\n".join(f"  - {p}" for p in res["problems"])
         _emit(args, {"ok": False, "error": "check failed", "problems": res["problems"]}, human)
         return 1
-    data = client.zip_bot(bot)
+    try:
+        data = client.zip_bot(bot)
+    except OSError as e:
+        raise CliError(f"cannot read bot files: {type(e).__name__}: {e}") from None
     if len(data) > client.MAX_ZIP_BYTES:
         raise CliError(f"zip is {len(data)} bytes; the limit is {client.MAX_ZIP_BYTES} (20 MB)")
 
@@ -264,6 +267,7 @@ def cmd_submit(args) -> int:
             fin = client.api("POST", f"/api/submissions/{vid}/finalize", token, {})
         except client.ClientError as e:
             raise client.ClientError(f"{e}; please resubmit") from None
+        client.need(fin, "state")
         return num, fin
 
     num, fin = _logged_in_call(go)
