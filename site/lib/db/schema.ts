@@ -113,6 +113,8 @@ export const ratingEvents = pgTable("rating_events", {
   sigmaBefore: real("sigma_before").notNull(),
   mu: real("mu").notNull(),
   sigma: real("sigma").notNull(),
+  /** Insert order: created_at and matches.played_at tie inside one run's transaction. */
+  seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
   createdAt: createdAt(),
 });
 

@@ -115,24 +115,23 @@ describe("sparkline and history order", () => {
     for (let i = 1; i < pts.length; i++) expect(pts[i].y).toBeLessThan(pts[i - 1].y);
     expect(pts[0].x).toBe(0);
   });
-  it("botPage history follows match order even when rating events share a timestamp", async () => {
+  it("botPage history follows insertion order across series with tied timestamps and uuid-random ids", async () => {
     const db = await freshDb();
     const a = await addBot(db, { name: "a", env: E });
     const b = await addBot(db, { name: "b", env: E });
-    const [s] = await db.insert(series).values({ env: E, envVersion: "1", kind: "placement", versionA: a.version.id, versionB: b.version.id }).returning();
     const tie = new Date(Date.UTC(2026, 0, 1));
-    const ms = [];
-    for (let k = 1; k <= 5; k++) {
-      const [m] = await db.insert(matches).values({ seriesId: s.id, k, versionA: a.version.id, versionB: b.version.id, seed: 1, winner: 0, envVersion: "1", playedAt: tie }).returning();
-      ms.push(m);
-    }
-    // insert out of order, all with the same createdAt
-    for (const k of [3, 1, 5, 2, 4]) {
-      await db.insert(ratingEvents).values({ versionId: a.version.id, matchId: ms[k - 1].id, muBefore: 20 + k, sigmaBefore: 3, mu: 21 + k, sigma: 3, createdAt: tie });
-    }
+    await db.transaction(async (tx) => {
+      for (let n = 1; n <= 6; n++) {
+        const [s] = await tx.insert(series).values({ env: E, envVersion: "1", kind: "background", versionA: a.version.id, versionB: b.version.id, createdAt: tie }).returning();
+        const [m] = await tx.insert(matches).values({ seriesId: s.id, k: 1, versionA: a.version.id, versionB: b.version.id, seed: 1, winner: 0, envVersion: "1", playedAt: tie }).returning();
+        await tx.insert(ratingEvents).values({ versionId: a.version.id, matchId: m.id, muBefore: 20 + n, sigmaBefore: 3, mu: 21 + n, sigma: 3, createdAt: tie });
+      }
+    });
     const bp = await botPage(db, a.bot.id);
     const r = bp!.history.map((h) => h.rating);
+    expect(r).toHaveLength(6);
     expect(r).toEqual([...r].sort((x, y) => x - y));
-    expect(r).toHaveLength(5);
+    const [row] = (await ladder(db, E)).filter((x) => x.botName === "a");
+    expect(row.trend).toBeCloseTo(6); // 6 events, +1 mu each
   });
 });

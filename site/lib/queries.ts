@@ -50,8 +50,8 @@ export async function ladder(db: Db, env: string): Promise<LadderRow[]> {
     const ev = await db.execute(sql`
       select version_id, mu_before, sigma_before, mu, sigma, rn from (
         select re.version_id, re.mu_before, re.sigma_before, re.mu, re.sigma,
-               row_number() over (partition by re.version_id order by m.played_at desc, m.k desc, re.created_at desc, re.id) as rn
-        from rating_events re join matches m on m.id = re.match_id
+               row_number() over (partition by re.version_id order by re.seq desc) as rn
+        from rating_events re
         where re.version_id in (${sql.join(ids.map((i) => sql`${i}`), sql`, `)})
       ) t where rn <= ${TREND_EVENTS}`);
     const list = ((ev as unknown as { rows?: unknown[] }).rows ?? (ev as unknown as unknown[])) as {
@@ -140,11 +140,11 @@ export async function botPage(db: Db, botId: string): Promise<BotPage | null> {
   const ids = vs.map((v) => v.id);
   const events = ids.length
     ? await db
-        // A run records many events in one transaction, so created_at ties; order by the match instead.
-        .select({ at: matches.playedAt, mu: ratingEvents.mu, sigma: ratingEvents.sigma })
-        .from(ratingEvents).innerJoin(matches, eq(matches.id, ratingEvents.matchId))
+        // A run records many events in one transaction, so timestamps tie; seq is the insert order.
+        .select({ at: ratingEvents.createdAt, mu: ratingEvents.mu, sigma: ratingEvents.sigma })
+        .from(ratingEvents)
         .where(inArray(ratingEvents.versionId, ids))
-        .orderBy(desc(matches.playedAt), desc(matches.k), desc(ratingEvents.createdAt)).limit(HISTORY_POINTS)
+        .orderBy(desc(ratingEvents.seq)).limit(HISTORY_POINTS)
     : [];
   return {
     bot: b,

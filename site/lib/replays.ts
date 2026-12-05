@@ -15,7 +15,7 @@ export async function serveReplay(db: Db, blob: BlobStore, matchId: string): Pro
   if (!stream) return notFound();
   // Decompress here: Next/the platform drops or double-applies a handler's Content-Encoding, so we
   // send plain JSON and let the platform compress it.
-  return new Response(stream.pipeThrough(new DecompressionStream("gzip")), {
+  return new Response(stream.pipeThrough(new DecompressionStream("gzip") as unknown as ReadableWritablePair<Uint8Array, Uint8Array>), {
     status: 200,
     headers: {
       "Content-Type": "application/json",
