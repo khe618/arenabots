@@ -2,6 +2,8 @@ import { randomBytes } from "node:crypto";
 import { BlobNotFoundError, del, get, head, put } from "@vercel/blob";
 import { generateClientTokenFromReadWriteToken } from "@vercel/blob/client";
 
+export const UPLOAD_TOKEN_TTL_MS = 15 * 60_000;
+
 export type UploadGrant = { clientToken: string; uploadUrl: string };
 
 export interface BlobStore {
@@ -36,6 +38,8 @@ export function vercelBlobStore(token = process.env.BLOB_READ_WRITE_TOKEN as str
         pathname,
         maximumSizeInBytes: maxBytes,
         allowedContentTypes: ["application/zip"],
+        // Direct calls default to now+30s (only handleUpload defaults to 1h); give slow links time.
+        validUntil: Date.now() + UPLOAD_TOKEN_TTL_MS,
       });
       const api = process.env.VERCEL_BLOB_API_URL || "https://vercel.com/api/blob";
       return { clientToken, uploadUrl: `${api}/?${new URLSearchParams({ pathname })}` };
@@ -64,18 +68,18 @@ export function vercelBlobStore(token = process.env.BLOB_READ_WRITE_TOKEN as str
 
 export type MemoryBlobStore = BlobStore & {
   /** Dev upload route: validate the opaque token the CLI sent, then store. Returns an HTTP-ish status. */
-  acceptUpload(clientToken: string | null, pathname: string, body: Uint8Array): number;
+  acceptUpload(clientToken: string | null, pathname: string, body: Uint8Array, now?: number): number;
 };
 
 export function memoryBlobStore(): MemoryBlobStore {
   const files = new Map<string, Uint8Array>();
-  const grants = new Map<string, { pathname: string; maxBytes: number }>();
+  const grants = new Map<string, { pathname: string; maxBytes: number; validUntil: number }>();
   const collect = async (body: Uint8Array | ReadableStream<Uint8Array>) =>
     body instanceof Uint8Array ? body : new Uint8Array(await new Response(body).arrayBuffer());
   return {
     async issueUploadToken(pathname, maxBytes) {
       const clientToken = "mem_" + randomBytes(24).toString("base64url");
-      grants.set(clientToken, { pathname, maxBytes });
+      grants.set(clientToken, { pathname, maxBytes, validUntil: Date.now() + UPLOAD_TOKEN_TTL_MS });
       return { clientToken, uploadUrl: `/api/dev/blob-upload?${new URLSearchParams({ pathname })}` };
     },
     async head(pathname) {
@@ -92,10 +96,15 @@ export function memoryBlobStore(): MemoryBlobStore {
     async del(pathname) {
       files.delete(pathname);
     },
-    acceptUpload(clientToken, pathname, body) {
+    acceptUpload(clientToken, pathname, body, now = Date.now()) {
       const g = clientToken ? grants.get(clientToken) : undefined;
-      if (!g || g.pathname !== pathname) return 401;
+      if (!clientToken || !g || g.pathname !== pathname) return 401;
+      if (now > g.validUntil) {
+        grants.delete(clientToken);
+        return 401;
+      }
       if (body.byteLength > g.maxBytes) return 413;
+      grants.delete(clientToken); // single use
       files.set(pathname, body);
       return 200;
     },

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { bots, botVersions, matches } from "@/lib/db/schema";
@@ -47,28 +48,45 @@ export async function handleCreateSubmission(db: Db, blob: BlobStore, req: Reque
     return json({ error: "rate limit: 5 submissions per 24 hours", retryAfter }, 429, { "retry-after": String(retryAfter) });
   }
 
-  const [bot] = await db
-    .insert(bots)
-    .values({ userId: user.id, env, name: botName })
-    .onConflictDoUpdate({
-      target: [bots.userId, bots.env],
-      set: name !== undefined ? { name: botName } : { userId: sql`excluded.user_id` },
-    })
-    .returning();
-  const [version] = await db
-    .insert(botVersions)
-    .values({
-      botId: bot.id,
-      number: sql`coalesce((select max(number) from bot_versions where bot_id = ${bot.id}), 0) + 1`,
-      size,
-      sha256: sha256.toLowerCase(),
-      state: "uploaded",
-    })
-    .returning();
-  const pathname = `bots/${version.id}.zip`;
-  await db.update(botVersions).set({ blobPath: pathname }).where(eq(botVersions.id, version.id));
-  const grant = await blob.issueUploadToken(pathname, size);
-  return json({ versionId: version.id, number: version.number, pathname, ...grant });
+  try {
+    return await db.transaction(async (tx) => {
+      const [bot] = await tx
+        .insert(bots)
+        .values({ userId: user.id, env, name: botName })
+        .onConflictDoUpdate({
+          target: [bots.userId, bots.env],
+          set: name !== undefined ? { name: botName } : { userId: sql`excluded.user_id` },
+        })
+        .returning();
+      const versionId = randomUUID();
+      const pathname = `bots/${versionId}.zip`;
+      const [version] = await tx
+        .insert(botVersions)
+        .values({
+          id: versionId,
+          botId: bot.id,
+          number: sql`coalesce((select max(number) from bot_versions where bot_id = ${bot.id}), 0) + 1`,
+          blobPath: pathname,
+          size,
+          sha256: sha256.toLowerCase(),
+          state: "uploaded",
+        })
+        .returning();
+      // Inside the transaction: if token issuance throws, nothing is committed.
+      const grant = await blob.issueUploadToken(pathname, size);
+      return json({ versionId: version.id, number: version.number, pathname, ...grant });
+    });
+  } catch (e) {
+    if (isUniqueViolation(e)) return json({ error: "another submission is in progress; retry" }, 409);
+    throw e;
+  }
+}
+
+export function isUniqueViolation(e: unknown): boolean {
+  for (let x = e as { code?: string; cause?: unknown } | undefined, i = 0; x && i < 4; x = x.cause as typeof x, i++) {
+    if (x.code === "23505") return true;
+  }
+  return false;
 }
 
 export async function handleFinalize(db: Db, blob: BlobStore, req: Request, versionId: string, now = new Date()) {

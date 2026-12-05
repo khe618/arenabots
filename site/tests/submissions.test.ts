@@ -5,7 +5,7 @@ import { users, jobs, botVersions, budgetMonths, bots } from "@/lib/db/schema";
 import { createToken, revokeToken } from "@/lib/tokens";
 import { memoryBlobStore } from "@/lib/blob";
 import { envs } from "@/lib/envs";
-import { handleCreateSubmission, handleFinalize, handleMyBots } from "@/lib/submissions";
+import { handleCreateSubmission, handleFinalize, handleMyBots, isUniqueViolation } from "@/lib/submissions";
 
 const ENV = envs()[0].name;
 const SHA = "a".repeat(64);
@@ -167,5 +167,32 @@ describe("submissions", () => {
     expect(blob.acceptUpload(g.clientToken, "bots/x.zip", new Uint8Array(6))).toBe(413);
     expect(blob.acceptUpload(g.clientToken, "bots/x.zip", new Uint8Array(5))).toBe(200);
     expect(await blob.head("bots/x.zip")).toEqual({ size: 5 });
+  });
+
+  it("memory upload grants expire after 15 minutes and are single use", async () => {
+    const blob = memoryBlobStore();
+    const g = await blob.issueUploadToken("bots/x.zip", 5);
+    expect(blob.acceptUpload(g.clientToken, "bots/x.zip", new Uint8Array(1), Date.now() + 16 * 60_000)).toBe(401);
+    const g2 = await blob.issueUploadToken("bots/x.zip", 5);
+    expect(blob.acceptUpload(g2.clientToken, "bots/x.zip", new Uint8Array(1), Date.now() + 14 * 60_000)).toBe(200);
+    expect(blob.acceptUpload(g2.clientToken, "bots/x.zip", new Uint8Array(1))).toBe(401);
+  });
+
+  it("failing issueUploadToken leaves no orphan version", async () => {
+    const { db, blob, token } = await setup();
+    const broken = { ...blob, issueUploadToken: async () => { throw new Error("blob down"); } };
+    await expect(handleCreateSubmission(db, broken, post(token, { env: ENV, size: 1, sha256: SHA }))).rejects.toThrow("blob down");
+    expect(await db.select().from(botVersions)).toHaveLength(0);
+  });
+
+  it("unique violation maps to 409", async () => {
+    const { db, blob, token } = await setup();
+    expect(isUniqueViolation({ cause: { code: "23505" } })).toBe(true);
+    expect(isUniqueViolation(new Error("x"))).toBe(false);
+    const racing = Object.create(db);
+    racing.transaction = async () => { throw Object.assign(new Error("dup"), { code: "23505" }); };
+    const r = await handleCreateSubmission(racing, blob, post(token, { env: ENV, size: 1, sha256: SHA }));
+    expect(r.status).toBe(409);
+    expect(await r.json()).toEqual({ error: "another submission is in progress; retry" });
   });
 });
