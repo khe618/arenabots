@@ -55,6 +55,7 @@ export async function handleCreateSubmission(db: Db, blob: BlobStore, req: Reque
         .values({ userId: user.id, env, name: botName })
         .onConflictDoUpdate({
           target: [bots.userId, bots.env],
+          targetWhere: sql`${bots.isHouse} = false`, // matches the partial unique index
           set: name !== undefined ? { name: botName } : { userId: sql`excluded.user_id` },
         })
         .returning();

@@ -1,6 +1,7 @@
 import {
-  index, boolean, integer, jsonb, pgEnum, pgTable, real, text, timestamp, unique, uuid, bigint,
+  index, uniqueIndex, boolean, integer, jsonb, pgEnum, pgTable, real, text, timestamp, unique, uuid, bigint,
 } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 
 const id = () => uuid("id").primaryKey().defaultRandom();
 const createdAt = () => timestamp("created_at", { withTimezone: true }).notNull().defaultNow();
@@ -46,7 +47,11 @@ export const bots = pgTable("bots", {
   houseRef: text("house_ref"),
   activeVersionId: uuid("active_version_id"),
   createdAt: createdAt(),
-}, (t) => [unique("bots_user_env_unique").on(t.userId, t.env)]);
+}, (t) => [
+  // One bot per (user, env) for players; the system user owns several house bots per env.
+  uniqueIndex("bots_user_env_unique").on(t.userId, t.env).where(sql`${t.isHouse} = false`),
+  uniqueIndex("bots_env_house_ref_unique").on(t.env, t.houseRef).where(sql`${t.isHouse} = true`),
+]);
 
 export const botVersions = pgTable("bot_versions", {
   id: id(),
