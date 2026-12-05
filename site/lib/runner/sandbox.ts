@@ -1,4 +1,4 @@
-import { driverTimeoutMs, HARNESS_EXIT, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "./driver";
+import { driverTimeoutMs, HARNESS_EXIT, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, withCpu, type Driver } from "./driver";
 
 export { SANDBOX_VCPUS };
 
@@ -138,7 +138,7 @@ export function sandboxDriver(
   return {
     async run(files, timeBoxS) {
       const snapshotId = opts.snapshotId ?? process.env.RUNNER_SNAPSHOT_ID;
-      if (!snapshotId) throw new Error("RUNNER_SNAPSHOT_ID is not set");
+      if (!snapshotId) throw withCpu(new Error("RUNNER_SNAPSHOT_ID is not set"), 0);
       const limitMs = opts.timeoutMs ?? driverTimeoutMs(timeBoxS);
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(new Error(`sandbox run timed out after ${limitMs} ms`)), limitMs);
@@ -174,6 +174,32 @@ export function sandboxDriver(
         ]);
       let name: string | null = null;
       let createP: Promise<SandboxHandle> | null = null;
+      let handle: SandboxHandle | null = null;
+      /** Creation itself failed (not timed out): no sandbox exists, so no CPU was used. */
+      let noSandbox = false;
+      // The CPU this call used: the stop response, else the sandbox record (bounded lookup), else wall x 3.
+      const measureCpu = async (): Promise<{ cpuMs: number; reported: boolean }> => {
+        let reported = (stopped as { activeCpuDurationMs?: number } | null)?.activeCpuDurationMs;
+        if (!(typeof reported === "number" && reported > 0) && handle?.getCpu) {
+          // Bounded: a hung lookup falls back to the wall-clock estimate rather than hold the run.
+          let timer2: ReturnType<typeof setTimeout> | undefined;
+          try {
+            reported = await Promise.race([
+              handle.getCpu(),
+              new Promise<never>((_, reject) => {
+                timer2 = setTimeout(() => reject(new Error(`timed out after ${cpuLookupMs} ms`)), cpuLookupMs);
+              }),
+            ]);
+          } catch (e) {
+            reported = undefined;
+            console.error(`sandbox ${name} CPU lookup failed:`, e);
+          } finally {
+            clearTimeout(timer2);
+          }
+        }
+        const ok = typeof reported === "number" && reported > 0;
+        return { cpuMs: ok ? Math.round(reported!) : Math.round((clock() - t0) * CPU_PER_WALL), reported: ok };
+      };
       try {
         try {
           createP = create({
@@ -188,11 +214,12 @@ export function sandboxDriver(
         } catch (e) {
           // Timed out while creation was pending: stop the sandbox if it appears later.
           if (!sbx && createP) createP.then((s) => s.stop().catch(() => {}), () => {});
+          noSandbox = !(signal.aborted && e === signal.reason);
           if (isQuotaError(e)) throw new QuotaError(`sandbox creation refused: ${(e as Error).message}`);
           throw e;
         }
         name = sbx.name;
-        const handle = sbx;
+        handle = sbx;
         mark("createMs");
 
         await timed(
@@ -233,30 +260,15 @@ export function sandboxDriver(
 
         await stop();
         mark("stopMs");
-        let reported = (stopped as { activeCpuDurationMs?: number } | null)?.activeCpuDurationMs;
-        if (!(typeof reported === "number" && reported > 0) && handle.getCpu) {
-          // Bounded: a hung lookup falls back to the wall-clock estimate rather than hold the run.
-          let timer2: ReturnType<typeof setTimeout> | undefined;
-          try {
-            reported = await Promise.race([
-              handle.getCpu(),
-              new Promise<never>((_, reject) => {
-                timer2 = setTimeout(() => reject(new Error(`timed out after ${cpuLookupMs} ms`)), cpuLookupMs);
-              }),
-            ]);
-          } catch (e) {
-            reported = undefined;
-            console.error(`sandbox ${name} CPU lookup failed:`, e);
-          } finally {
-            clearTimeout(timer2);
-          }
-        }
-        const cpuMs = typeof reported === "number" && reported > 0 ? Math.round(reported) : Math.round((clock() - t0) * CPU_PER_WALL);
-        log(`sandbox ${name} timings ${JSON.stringify({ ...t, totalMs: clock() - t0, cpuMs, cpuReported: typeof reported === "number" })}`);
+        const { cpuMs, reported } = await measureCpu();
+        log(`sandbox ${name} timings ${JSON.stringify({ ...t, totalMs: clock() - t0, cpuMs, cpuReported: reported })}`);
         return { results, replays, cpuMs, sandboxId: name };
       } catch (e) {
-        log(`sandbox ${name ?? "(not created)"} failed timings ${JSON.stringify({ ...t, totalMs: clock() - t0 })}`);
-        throw e;
+        // Tell the runner what the failed call used, so it trues up instead of keeping the ceiling.
+        await stop();
+        const cpuMs = noSandbox ? 0 : (await measureCpu()).cpuMs;
+        log(`sandbox ${name ?? "(not created)"} failed timings ${JSON.stringify({ ...t, totalMs: clock() - t0, cpuMs })}`);
+        throw withCpu(e, cpuMs);
       } finally {
         clearTimeout(timer);
         await stop();

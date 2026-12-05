@@ -1,6 +1,7 @@
 import { and, eq, gte, lt, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { budgetMonths, matches, runs } from "@/lib/db/schema";
+import { HALT_NOTICE, runnerHalted } from "@/lib/runner/halt";
 
 export type RunKind = "placement" | "background";
 
@@ -114,8 +115,12 @@ export async function markSpent(db: Db, now: Date): Promise<void> {
     .onConflictDoUpdate({ target: budgetMonths.month, set: { spentUntilReset: true } });
 }
 
-/** Non-null when placement cannot run this month; names the first day of next month (UTC). */
-export async function budgetNotice(db: Db, now: Date): Promise<string | null> {
+/**
+ * Non-null when placement cannot run: the runner is paused on a stale snapshot, or the month's
+ * budget is spent (names the first day of next month, UTC).
+ */
+export async function budgetNotice(db: Db, now: Date, snapshotId = process.env.RUNNER_SNAPSHOT_ID): Promise<string | null> {
+  if (await runnerHalted(db, snapshotId)) return HALT_NOTICE;
   if (await canRun(db, "placement", now)) return null;
   const next = nextMonthStart(now).toISOString().slice(0, 10);
   return `The monthly compute budget is spent. Your bot is queued and will be placed after the reset on ${next} (UTC).`;

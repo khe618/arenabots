@@ -10,7 +10,7 @@ export type DriverOutput = {
 /**
  * Runs one ladder job. `files` are paths relative to /job (`job.json`, `bots/<versionId>.zip`).
  * Throws on any failure (including a non-zero harness exit); throws QuotaError when the sandbox
- * could not be created for quota reasons.
+ * could not be created for quota reasons. Errors carry the CPU used (withCpu) when the driver knows it.
  */
 export interface Driver {
   run(files: Map<string, Uint8Array>, timeBoxS: number): Promise<DriverOutput>;
@@ -25,6 +25,23 @@ export class StaleSnapshotError extends Error {
     super(message);
     this.name = "StaleSnapshotError";
   }
+}
+
+const CPU_KEY = "runnerCpuMs";
+
+/**
+ * Attaches the CPU a failed driver call used (0 when no sandbox was ever created) to its error, so
+ * the runner can true its reservation up to that instead of keeping the whole ceiling.
+ */
+export function withCpu<E>(e: E, cpuMs: number): E {
+  if (e && typeof e === "object") (e as Record<string, unknown>)[CPU_KEY] = Math.max(0, Math.round(cpuMs));
+  return e;
+}
+
+/** The CPU attached by withCpu, or undefined when the error does not say (keep the reservation). */
+export function cpuOf(e: unknown): number | undefined {
+  const v = e && typeof e === "object" ? (e as Record<string, unknown>)[CPU_KEY] : undefined;
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
 }
 
 /** ladder_job exit codes (arenabots/ladder_job.py). */

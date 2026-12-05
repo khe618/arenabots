@@ -117,6 +117,15 @@ def test_env_version_mismatch_fails(tmp_path, capsys):
     assert not (tmp_path / "results.json").exists()
 
 
+def test_unknown_env_is_a_mismatch_not_a_crash(tmp_path, capsys):
+    write_job(tmp_path, [])
+    spec = json.loads((tmp_path / "job.json").read_text())
+    (tmp_path / "job.json").write_text(json.dumps({**spec, "env": "not_installed_env"}))
+    assert main([str(tmp_path)]) == 3
+    assert "not installed" in capsys.readouterr().err
+    assert not (tmp_path / "results.json").exists()
+
+
 def test_zip_member_cap(tmp_path):
     from arenabots import ladder_job
     z = zip_bot(tmp_path, "many", files={f"f{i}": "" for i in range(ladder_job.MAX_MEMBERS + 1)})

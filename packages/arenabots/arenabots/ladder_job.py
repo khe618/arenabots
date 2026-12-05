@@ -360,7 +360,8 @@ def run_job(job_dir: Path, *, isolate: bool, cgroup_root: Path = CGROUP_ROOT) ->
     others: it is reported as an `error` item and the job goes on. Only a sandbox that can no
     longer be cleaned (bot processes that survive SIGKILL) stops it: results.json is still
     written, every item not yet started is `skipped`, and SandboxUnsafe is raised. A job planned
-    for another env version raises EnvVersionMismatch before anything runs (no results.json).
+    for another env version, or for an env this install does not have, raises EnvVersionMismatch
+    before anything runs (no results.json).
 
     results.json: {"elapsed_s": float, "cgroups": bool, "items": [...]} in job order, where
       check  = {"id", "kind": "check", "status": "done", "ok", "problems", "report"}
@@ -374,7 +375,11 @@ def run_job(job_dir: Path, *, isolate: bool, cgroup_root: Path = CGROUP_ROOT) ->
     start = time.monotonic()
     job_dir = Path(job_dir)
     job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
-    env = registry.get_env(job["env"])
+    try:
+        env = registry.get_env(job["env"])
+    except KeyError:
+        raise EnvVersionMismatch(f"environment {job['env']!r} is not installed "
+                                 f"(available: {registry.available()})") from None
     if str(env.version) != str(job["env_version"]):
         raise EnvVersionMismatch(f"env_version mismatch for {job['env']}: job has "
                                  f"{job['env_version']!r}, installed is {env.version!r}")

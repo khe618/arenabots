@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { siteRoot } from "@/lib/db/site-root";
-import { driverTimeoutMs, HARNESS_EXIT, StaleSnapshotError, type Driver } from "./driver";
+import { driverTimeoutMs, HARNESS_EXIT, StaleSnapshotError, withCpu, type Driver } from "./driver";
 
 /** CPU charged per wall-clock ms: the referee and both bots run at once. */
 const CPU_PER_WALL = 3;
@@ -33,7 +33,11 @@ export function localDriver(pythonExe: string): Driver {
           await fs.writeFile(target, data, { mode: 0o600 });
         }
         const t0 = Date.now();
-        await runPython(pythonExe, ["-m", "arenabots.ladder_job", dir], driverTimeoutMs(timeBoxS));
+        try {
+          await runPython(pythonExe, ["-m", "arenabots.ladder_job", dir], driverTimeoutMs(timeBoxS));
+        } catch (e) {
+          throw withCpu(e, (Date.now() - t0) * CPU_PER_WALL);
+        }
         const wallMs = Date.now() - t0;
         const results = JSON.parse(await fs.readFile(path.join(dir, "results.json"), "utf8"));
         const replays = new Map<string, Uint8Array>();

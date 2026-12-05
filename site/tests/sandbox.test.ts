@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { QuotaError, StaleSnapshotError } from "@/lib/runner/driver";
+import { cpuOf, QuotaError, StaleSnapshotError } from "@/lib/runner/driver";
 import { HARNESS_ARGS, SANDBOX_PYTHON, isQuotaError, sandboxDriver, type CreateSandbox, type SandboxCreateParams, type SandboxHandle } from "@/lib/runner/sandbox";
 
 type Cmd = { cmd: string; args?: string[]; sudo?: boolean };
@@ -140,6 +140,26 @@ describe("sandboxDriver", () => {
     const { create, calls } = fakeSdk({ harnessExit: 3, harnessStderr: "ladder job refused: env_version mismatch" });
     await expect(sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60)).rejects.toBeInstanceOf(StaleSnapshotError);
     expect(calls.stopped).toBe(1);
+  });
+
+  it("attaches the measured CPU to a failure after the sandbox existed", async () => {
+    const { create } = fakeSdk({ harnessExit: 3, harnessStderr: "env_version mismatch" });
+    const e = await sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60).catch((x) => x);
+    expect(e).toBeInstanceOf(StaleSnapshotError);
+    expect(cpuOf(e)).toBe(4321);
+    const hung = fakeSdk({ harnessHangs: true, cpu: undefined });
+    let now = 0;
+    const e2 = await sandboxDriver({ create: hung.create, snapshotId: "s", log: () => {}, timeoutMs: 30, clock: () => (now += 1000) }).run(files(), 60).catch((x) => x);
+    expect(cpuOf(e2)! % 3).toBe(0);
+    expect(cpuOf(e2)).toBeGreaterThan(0);
+  });
+
+  it("attaches 0 CPU when sandbox creation failed (quota or not)", async () => {
+    for (const createError of [new Error("boom"), Object.assign(new Error("quota exceeded"), { response: { status: 402 } })]) {
+      const { create } = fakeSdk({ createError });
+      const e = await sandboxDriver({ create, snapshotId: "s", log: () => {} }).run(files(), 60).catch((x) => x);
+      expect(cpuOf(e)).toBe(0);
+    }
   });
 
   it("still reads results.json after an unsafe-sandbox stop (exit 4)", async () => {

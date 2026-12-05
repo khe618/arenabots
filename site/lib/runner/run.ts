@@ -7,7 +7,8 @@ import { canRun, markSpent, reserve, trueUp } from "@/lib/budget";
 import { envs, getEnv } from "@/lib/envs";
 import { backgroundPairs, placementOpponents } from "@/lib/matchmaking";
 import { BACKGROUND_MATCHES, claimJobs, enqueueBackground, FAIL_REASON, MAX_ATTEMPTS, startRun, type Job, type JobKind } from "@/lib/queue";
-import { driverTimeoutMs, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "./driver";
+import { cpuOf, driverTimeoutMs, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "./driver";
+import { haltRunner, runnerHalted } from "./halt";
 import { recordResults, type PlannedItem, type PlannedSeries, type RunPlan } from "./record";
 
 /** Seconds of play per run; the harness stops starting series after this. */
@@ -235,9 +236,17 @@ export async function runOnce(
   blob: BlobStore,
   driver: Driver,
   now: Date = new Date(),
-  { clock = Date.now }: { clock?: () => number } = {},
+  {
+    clock = Date.now,
+    snapshotId,
+  }: {
+    clock?: () => number;
+    /** The sandbox driver's RUNNER_SNAPSHOT_ID: a refused (stale) snapshot halts the runner until it changes. */
+    snapshotId?: string;
+  } = {},
 ): Promise<RunOnceResult> {
   const t0 = clock();
+  if (await runnerHalted(db, snapshotId)) return { ran: false, more: false };
   const kinds: JobKind[] = [];
   if (await canRun(db, "placement", now)) kinds.push("placement");
   if (await canRun(db, "background", now)) kinds.push("background");
@@ -254,6 +263,7 @@ export async function runOnce(
   let sandboxId: string | null = null;
   const pendingUploads: { to: string; data: Uint8Array }[] = [];
   let failure: RunOnceResult | null = null;
+  let inDriver = false;
   try {
     const claimed = await claimJobs(db, runId, { maxMatches: RUN_MAX_MATCHES, kinds: kinds.length === 2 ? undefined : kinds });
     if (!claimed.length) {
@@ -278,7 +288,9 @@ export async function runOnce(
       if (plan.items.length) {
         await reserve(db, runId, reservationMs(box));
         reserved = true;
+        inDriver = true;
         const out = await driver.run(files, box);
+        inDriver = false;
         cpuMs += out.cpuMs;
         sandboxId ??= out.sandboxId;
         results = out.results;
@@ -296,11 +308,15 @@ export async function runOnce(
   } catch (e) {
     const stale = e instanceof StaleSnapshotError;
     if (e instanceof QuotaError) await markSpent(db, now);
-    // The reservation is kept on a crash; the jobs go back for another attempt.
+    // True up to what the run used when that is known: the finished driver calls plus the CPU the
+    // failed call reports (0 when no sandbox was created). Otherwise the reservation is kept.
+    const failedCpu = inDriver ? cpuOf(e) : 0;
+    if (reserved && failedCpu !== undefined) await trueUp(db, runId, cpuMs + failedCpu);
     await db.update(runs).set({ state: "crashed", finishedAt: sql`now()`, sandboxId }).where(eq(runs.id, runId));
     if (stale) {
       // Not the jobs' fault: they go back uncharged, and nothing chains until the snapshot is rebuilt.
       await releaseUnplayed(db, runId, await claimedBy(db, runId));
+      if (snapshotId) await haltRunner(db, snapshotId, e instanceof Error ? e.message : String(e));
       console.error(`run ${runId}: the runner snapshot is stale — rebuild it (npx tsx scripts/build-runner-snapshot.ts) and update RUNNER_SNAPSHOT_ID:`, e);
     } else {
       await releaseJobs(db, runId);

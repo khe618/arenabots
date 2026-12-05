@@ -9,7 +9,9 @@ import { claimJobs, enqueueBackground, enqueuePlacement, startRun, MAX_ATTEMPTS,
 import { recordResults, type RunPlan } from "@/lib/runner/record";
 import { rateMatch, type Rating } from "@/lib/rating";
 import { createHash, randomUUID } from "node:crypto";
-import { DRIVER_MAX_MS, driverTimeoutMs, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, type Driver } from "@/lib/runner/driver";
+import { DRIVER_MAX_MS, driverTimeoutMs, QuotaError, SANDBOX_VCPUS, StaleSnapshotError, withCpu, type Driver } from "@/lib/runner/driver";
+import { budgetNotice } from "@/lib/budget";
+import { HALT_NOTICE } from "@/lib/runner/halt";
 import { CORRUPT_REASON, runOnce, reservationMs, TIME_BOX_S } from "@/lib/runner/run";
 import { seed } from "@/scripts/seed";
 
@@ -377,6 +379,40 @@ describe("runner: failures that stay with their own job", () => {
     expect((await version(db, versionId)).state).toBe("placing");
     expect((await db.select().from(runs)).every((x) => x.state === "crashed")).toBe(true);
     expect(err.mock.calls.some((c) => /snapshot is stale/.test(String(c[0])))).toBe(true);
+    err.mockRestore();
+  });
+
+  it("a stale snapshot trues up to the CPU it used and halts the runner until the snapshot id changes", async () => {
+    const { db, blob, versionId } = await setup();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const stale = fakeDriver({ fail: withCpu(new StaleSnapshotError("env_version mismatch"), 4321) });
+    const r = await runOnce(db, blob, stale.driver, new Date(), { snapshotId: "snap_1" });
+    expect(r).toMatchObject({ ran: true, more: false });
+    const [run] = await db.select().from(runs);
+    expect(run).toMatchObject({ state: "crashed", actualCpuMs: 4321 });
+    expect((await db.select().from(budgetMonths))[0]).toMatchObject({ cpuMs: 4321, creations: 1 });
+    expect(await budgetNotice(db, new Date(), "snap_1")).toBe(HALT_NOTICE);
+
+    const again = fakeDriver();
+    expect(await runOnce(db, blob, again.driver, new Date(), { snapshotId: "snap_1" })).toEqual({ ran: false, more: false });
+    expect(again.seen).toHaveLength(0);
+    expect(await db.select().from(runs)).toHaveLength(1);
+
+    const rebuilt = fakeDriver();
+    expect(await runOnce(db, blob, rebuilt.driver, new Date(), { snapshotId: "snap_2" })).toMatchObject({ ran: true });
+    expect(rebuilt.seen).toHaveLength(1);
+    expect((await version(db, versionId)).state).toBe("active");
+    expect(await budgetNotice(db, new Date(), "snap_2")).toBeNull();
+    err.mockRestore();
+  });
+
+  it("a failure before any sandbox existed trues the CPU up to 0 (the creation still counts)", async () => {
+    const { db, blob } = await setup();
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    await runOnce(db, blob, fakeDriver({ fail: withCpu(new Error("sandbox create failed: 500"), 0) }).driver, new Date());
+    expect((await db.select().from(runs))[0]).toMatchObject({ state: "crashed", actualCpuMs: 0 });
+    expect((await db.select().from(budgetMonths))[0]).toMatchObject({ cpuMs: 0, creations: 1 });
+    expect((await db.select().from(jobs))[0]).toMatchObject({ state: "queued", attempts: 1 });
     err.mockRestore();
   });
 

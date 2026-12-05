@@ -15,6 +15,9 @@ export async function POST(req: Request) {
     secret: process.env.KICK_SECRET,
     hasDriver: driver !== null,
     schedule: (fn) => after(fn),
-    run: async () => runOnce(await getDb(), getBlob(), driver!, new Date()),
+    run: async () =>
+      runOnce(await getDb(), getBlob(), driver!, new Date(), {
+        snapshotId: driver?.kind === "sandbox" ? process.env.RUNNER_SNAPSHOT_ID : undefined,
+      }),
   });
 }

@@ -147,6 +147,16 @@ export const jobs = pgTable("jobs", {
   createdAt: createdAt(),
 }, (t) => [index("jobs_claim_idx").on(t.state, t.priority, t.createdAt)]);
 
+/**
+ * A runner snapshot the harness refused (env versions out of date): no run starts while
+ * RUNNER_SNAPSHOT_ID is still this id. Setting a new snapshot id lifts the halt.
+ */
+export const runnerHalts = pgTable("runner_halts", {
+  snapshotId: text("snapshot_id").primaryKey(),
+  reason: text("reason").notNull(),
+  at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const budgetMonths = pgTable("budget_months", {
   month: text("month").primaryKey(), // 'YYYY-MM'
   cpuMs: bigint("cpu_ms", { mode: "number" }).notNull().default(0),
