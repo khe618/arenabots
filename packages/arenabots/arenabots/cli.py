@@ -175,15 +175,14 @@ def cmd_check(args) -> int:
     bot = _bot(args.bot, env) if args.bot.startswith("house:") else Path(args.bot)
     res = run_check(env, bot)
     ok, problems = res["ok"], res["problems"]
-    info = res
     payload = {"ok": ok, "env": env.name, "bot": args.bot, **{k: v for k, v in res.items() if k != "ok"}}
     if ok:
-        human = (f"PASS: {args.bot} used {info['bot_time_s']:.2f}s "
-                 f"({info['budget_fraction']:.0%} of budget), no timeouts or forfeits")
+        human = (f"PASS: {args.bot} used {res['bot_time_s']:.2f}s "
+                 f"({res['budget_fraction']:.0%} of budget), no timeouts or forfeits")
     else:
         human = "FAIL: " + args.bot + "\n" + "\n".join(f"  - {p}" for p in problems)
-        if info["log_tail"]:
-            human += "\n  bot log (tail):\n" + "\n".join("    " + x for x in info["log_tail"])
+        if res["log_tail"]:
+            human += "\n  bot log (tail):\n" + "\n".join("    " + x for x in res["log_tail"])
     _emit(args, payload, human)
     return 0 if ok else 1
 
