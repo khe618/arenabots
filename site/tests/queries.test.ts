@@ -3,6 +3,7 @@ import { addBot, addVersion, freshDb } from "./fixtures";
 import { matches, ratingEvents, series } from "@/lib/db/schema";
 import { botPage, featuredMatch, ladder, matchPage, userPage } from "@/lib/queries";
 import { envs } from "@/lib/envs";
+import { sparkPoints } from "@/lib/spark";
 import type { Db } from "@/lib/db";
 
 const E = envs()[0].name;
@@ -105,5 +106,33 @@ describe("featuredMatch", () => {
     const m2 = await play(db2, x.version.id, y.version.id, 0, "replays/z");
     for (let i = 0; i < 5; i++) await addBot(db2, { name: `f${i}`, env: E, mu: 30 + i, sigma: 1 });
     expect((await featuredMatch(db2))!.id).toBe(m2.id);
+  });
+});
+
+describe("sparkline and history order", () => {
+  it("increasing values map to decreasing y", () => {
+    const pts = sparkPoints([1, 2, 5, 9]);
+    for (let i = 1; i < pts.length; i++) expect(pts[i].y).toBeLessThan(pts[i - 1].y);
+    expect(pts[0].x).toBe(0);
+  });
+  it("botPage history follows match order even when rating events share a timestamp", async () => {
+    const db = await freshDb();
+    const a = await addBot(db, { name: "a", env: E });
+    const b = await addBot(db, { name: "b", env: E });
+    const [s] = await db.insert(series).values({ env: E, envVersion: "1", kind: "placement", versionA: a.version.id, versionB: b.version.id }).returning();
+    const tie = new Date(Date.UTC(2026, 0, 1));
+    const ms = [];
+    for (let k = 1; k <= 5; k++) {
+      const [m] = await db.insert(matches).values({ seriesId: s.id, k, versionA: a.version.id, versionB: b.version.id, seed: 1, winner: 0, envVersion: "1", playedAt: tie }).returning();
+      ms.push(m);
+    }
+    // insert out of order, all with the same createdAt
+    for (const k of [3, 1, 5, 2, 4]) {
+      await db.insert(ratingEvents).values({ versionId: a.version.id, matchId: ms[k - 1].id, muBefore: 20 + k, sigmaBefore: 3, mu: 21 + k, sigma: 3, createdAt: tie });
+    }
+    const bp = await botPage(db, a.bot.id);
+    const r = bp!.history.map((h) => h.rating);
+    expect(r).toEqual([...r].sort((x, y) => x - y));
+    expect(r).toHaveLength(5);
   });
 });

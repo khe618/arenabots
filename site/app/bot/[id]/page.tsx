@@ -3,15 +3,15 @@ import { notFound } from "next/navigation";
 import { getDb } from "@/lib/db";
 import { getEnv } from "@/lib/envs";
 import { botPage } from "@/lib/queries";
+import { sparkPoints } from "@/lib/spark";
 
 export const dynamic = "force-dynamic";
 
 const fmt = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ");
 
 function Spark({ points }: { points: number[] }) {
-  if (points.length < 2) return null;
-  const min = Math.min(...points), max = Math.max(...points), span = max - min || 1;
-  const d = points.map((p, i) => `${i ? "L" : "M"}${((i / (points.length - 1)) * 300).toFixed(1)},${(58 - ((p - min) / span) * 52).toFixed(1)}`).join(" ");
+  if (points.length < 2) return <p className="muted">Not enough games yet</p>;
+  const d = sparkPoints(points).map((p, i) => `${i ? "L" : "M"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
   return (
     <svg viewBox="0 0 300 64" className="spark" role="img" aria-label="Rating history">
       <path d={d} fill="none" stroke="var(--accent)" strokeWidth="2" vectorEffect="non-scaling-stroke" />
@@ -31,7 +31,7 @@ export default async function BotPage({ params }: { params: Promise<{ id: string
         {!bot.isHouse && <> · by <Link href={`/u/${encodeURIComponent(bot.owner)}`}>{bot.owner}</Link></>}
       </p>
       <h2>Rating history</h2>
-      {history.length ? <Spark points={history.map((h) => h.rating)} /> : <p className="muted">No rated matches yet.</p>}
+      <Spark points={history.map((h) => h.rating)} />
       <h2>Versions</h2>
       <div className="scroll">
         <table>
