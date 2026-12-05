@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import shutil
+import subprocess
 import sys
 import time
 import zipfile
@@ -20,13 +21,17 @@ from .bot_proc import DEFAULT_LIMITS
 from .checks import run_check
 from .referee import run_series_match, series_sides
 
-MAX_UNZIPPED_BYTES = 100 * 1024 * 1024
+MAX_UNZIPPED_BYTES = 25 * 1024 * 1024
+MAX_MEMBERS = 10_000
+USERS = ("arena0", "arena1")
 
 
 def _safe_extract(zip_path: Path, dest: Path) -> None:
     """Extract with path-traversal protection; raises ValueError / BadZipFile on a bad archive."""
     with zipfile.ZipFile(zip_path) as zf:
         infos = zf.infolist()
+        if len(infos) > MAX_MEMBERS:
+            raise ValueError("zip has too many members")
         if sum(i.file_size for i in infos) > MAX_UNZIPPED_BYTES:
             raise ValueError("zip expands to more than the size limit")
         for i in infos:
@@ -37,6 +42,7 @@ def _safe_extract(zip_path: Path, dest: Path) -> None:
                 raise ValueError(f"unsafe path in zip: {name!r}")
         dest.mkdir(parents=True, exist_ok=True)
         root = dest.resolve()
+        copied = 0
         for i in infos:
             target = (dest / i.filename).resolve()
             if target != root and root not in target.parents:
@@ -46,7 +52,11 @@ def _safe_extract(zip_path: Path, dest: Path) -> None:
             else:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 with zf.open(i) as src, open(target, "wb") as out:
-                    shutil.copyfileobj(src, out)
+                    while chunk := src.read(1 << 16):
+                        copied += len(chunk)
+                        if copied > MAX_UNZIPPED_BYTES:
+                            raise ValueError("zip expands to more than the size limit")
+                        out.write(chunk)
 
 
 def _prepare(job_dir: Path, ref: str, env, side: int, isolate: bool) -> tuple[Path, str | None]:
@@ -77,8 +87,67 @@ def _prepare(job_dir: Path, ref: str, env, side: int, isolate: bool) -> tuple[Pa
     return bot, user
 
 
-def _cleanup(job_dir: Path) -> None:
+def _kill_users(users=USERS) -> None:
+    """SIGKILL every process owned by the sandbox users (setsid children escape killpg) and wait."""
+    import pwd
+    import signal
+    uids = set()
+    for u in users:
+        try:
+            uids.add(pwd.getpwnam(u).pw_uid)
+        except KeyError:
+            pass
+
+    def owned() -> list[int]:
+        pids = []
+        for d in os.listdir("/proc"):
+            if not d.isdigit():
+                continue
+            try:
+                with open(f"/proc/{d}/status") as f:
+                    for line in f:
+                        if line.startswith("Uid:"):
+                            if int(line.split()[1]) in uids:
+                                pids.append(int(d))
+                            break
+            except OSError:
+                pass
+        return pids
+
+    deadline = time.monotonic() + 5
+    while uids and time.monotonic() < deadline:
+        pids = owned()
+        if not pids:
+            return
+        for u in users:
+            try:
+                subprocess.run(["pkill", "-KILL", "-u", u], check=False, capture_output=True)
+            except OSError:
+                pass
+        for pid in owned():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.05)
+
+
+def _cleanup(job_dir: Path, isolate: bool = False) -> None:
+    if isolate:
+        _kill_users()
     shutil.rmtree(job_dir / "work", ignore_errors=True)
+
+
+def _lock_down(job_dir: Path) -> None:
+    """Bot users must only reach their own work dir: root-only bots/ and replays/, job_dir x-only."""
+    os.chmod(job_dir, 0o711)
+    for name in ("bots", "replays", "logs"):
+        d = job_dir / name
+        if name == "replays":
+            d.mkdir(exist_ok=True)
+        if d.exists():
+            os.chown(d, 0, 0)
+            os.chmod(d, 0o700)
 
 
 def _run_check_item(job_dir, env, item, isolate) -> dict:
@@ -87,7 +156,7 @@ def _run_check_item(job_dir, env, item, isolate) -> dict:
         rep = run_check(env, bot, run_as=(user, None),
                         limits=DEFAULT_LIMITS if isolate else None)
     finally:
-        _cleanup(job_dir)
+        _cleanup(job_dir, isolate)
     problems = rep["problems"]
     return {"id": item["id"], "kind": "check", "status": "done", "ok": rep["ok"],
             "problems": problems,
@@ -110,9 +179,9 @@ def _run_series_item(job_dir, env, item, isolate) -> dict:
             o = run_series_match(env, by_series, k, seed, out_dir=None, names=names,
                                  run_as=(prepared[0][1], prepared[1][1]),
                                  limits=DEFAULT_LIMITS if isolate else None,
-                                 replay_path=job_dir / replay_rel)
+                                 replay_path=job_dir / replay_rel, include_seed=False)
         finally:
-            _cleanup(job_dir)
+            _cleanup(job_dir, isolate)
         matches.append({"k": k + 1, "winner": o.result.winner, "reason": o.result.reason,
                         "swapped": o.swapped, "stats": o.result.stats,
                         "bot_time_s": list(o.bot_time_s), "timeouts": list(o.timeouts),
@@ -128,6 +197,8 @@ def run_job(job_dir: Path, *, isolate: bool) -> dict:
     if str(env.version) != str(job["env_version"]):
         raise RuntimeError(f"env_version mismatch for {job['env']}: job has "
                            f"{job['env_version']!r}, installed is {env.version!r}")
+    if isolate:
+        _lock_down(job_dir)
     time_box = job.get("time_box_s", 180)
     results: dict[str, dict] = {}
     items = job["items"]

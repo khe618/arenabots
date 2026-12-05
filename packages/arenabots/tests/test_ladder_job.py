@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 import zipfile
 from pathlib import Path
 
@@ -44,7 +45,7 @@ def write_job(job, items, **kw):
 def test_series_results_and_replays(tmp_path):
     a, b = zip_bot(tmp_path, "a", "good"), zip_bot(tmp_path, "b", "good")
     write_job(tmp_path, [{"id": "s1", "kind": "series", "bots": [a, b], "names": ["A", "B"],
-                          "seeds": [111, 222]}])
+                          "seeds": [987654, 876543]}])
     run_job(tmp_path, isolate=False)
     text = (tmp_path / "results.json").read_text()
     res = json.loads(text)
@@ -54,7 +55,14 @@ def test_series_results_and_replays(tmp_path):
     for m in ms:
         assert (tmp_path / m["replay"]).is_file()
         assert m["replay"] == f"replays/s1_{m['k']}.json.gz"
-    assert "seed" not in text and "111" not in text
+    assert "seed" not in text and "987654" not in text
+    import gzip
+    from arenabots.replay import read_replay
+    for m in ms:
+        path = tmp_path / m["replay"]
+        assert "seed" not in read_replay(path)["meta"]
+        raw = gzip.open(path, "rb").read().decode()
+        assert "987654" not in raw and "876543" not in raw
     assert not (tmp_path / "work").exists()
 
 
@@ -109,21 +117,49 @@ def test_env_version_mismatch_fails(tmp_path, capsys):
     assert not (tmp_path / "results.json").exists()
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0, reason="--isolate needs POSIX root")
+def test_zip_member_cap(tmp_path):
+    from arenabots import ladder_job
+    z = zip_bot(tmp_path, "many", files={f"f{i}": "" for i in range(ladder_job.MAX_MEMBERS + 1)})
+    with pytest.raises(ValueError):
+        ladder_job._safe_extract(tmp_path / z, tmp_path / "out")
+
+
+def _has_arena_users():
+    try:
+        import pwd
+        pwd.getpwnam("arena0"), pwd.getpwnam("arena1")
+        return True
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() != 0 or not _has_arena_users(),
+                    reason="--isolate needs POSIX root and arena0/arena1 users")
 def test_isolate_ownership_and_mode():
     import pwd
     import shutil
+    import subprocess
     import tempfile
     from arenabots import ladder_job
     job = Path(tempfile.mkdtemp(dir="/tmp"))
     os.chmod(job, 0o755)
     try:
         ref = zip_bot(job, "a", "good")
+        ladder_job._lock_down(job)
         env = HouseEnv()
-        bot, user = ladder_job._prepare(job, ref, env, 1, True)
-        st = bot.stat()
-        assert user == "arena1" and st.st_uid == pwd.getpwnam("arena1").pw_uid
+        bot1, _ = ladder_job._prepare(job, ref, env, 1, True)
+        bot0, user = ladder_job._prepare(job, ref, env, 0, True)
+        st = bot0.stat()
+        assert user == "arena0" and st.st_uid == pwd.getpwnam("arena0").pw_uid
         assert (st.st_mode & 0o777) == 0o700
-        assert (bot / "agent.py").stat().st_uid == st.st_uid
+        assert (bot0 / "agent.py").stat().st_uid == st.st_uid
+        assert (job.stat().st_mode & 0o777) == 0o711
+
+        def readable(p):
+            code = f"import os;os.listdir({str(p)!r})"
+            r = subprocess.run([sys.executable, "-c", code], user="arena0", capture_output=True)
+            return r.returncode == 0
+        assert not readable(job / "bots") and not readable(job / "replays")
+        assert not readable(bot1) and readable(bot0)
     finally:
         shutil.rmtree(job, ignore_errors=True)
