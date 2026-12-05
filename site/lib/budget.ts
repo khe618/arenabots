@@ -73,6 +73,11 @@ async function addToMonth(db: Db, month: string, cpuMs: number, creations: numbe
     });
 }
 
+/** Records sandbox usage outside a run (e.g. a runner snapshot build) against `now`'s month. */
+export async function recordUsage(db: Db, now: Date, cpuMs: number, creations: number): Promise<void> {
+  await addToMonth(db, monthKey(now), Math.round(cpuMs), creations);
+}
+
 /**
  * Reserves `cpuMs` and one sandbox creation against the month the run started in. The
  * reservation stays in place if the run crashes; `trueUp` corrects it on a clean finish.

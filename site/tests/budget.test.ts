@@ -107,3 +107,15 @@ describe("budget", () => {
     expect(await usageSummary(db, DAY16)).toEqual({ matchesToday: 2, cpuFraction: 0.25, creationsFraction: 0.5 });
   });
 });
+
+describe("recordUsage", () => {
+  it("adds CPU and creations to the month's meters", async () => {
+    const { recordUsage } = await import("@/lib/budget");
+    const db = await freshDb();
+    const now = new Date(Date.UTC(2026, 11, 4));
+    await recordUsage(db, now, 5000, 1);
+    await recordUsage(db, now, 250, 1);
+    const [row] = await db.select().from(budgetMonths).where(eq(budgetMonths.month, "2026-12"));
+    expect(row).toMatchObject({ cpuMs: 5250, creations: 2 });
+  });
+});

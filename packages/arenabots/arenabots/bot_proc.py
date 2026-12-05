@@ -43,6 +43,15 @@ class _Request:
         self.writer_idle = writer_idle  # nothing else was queued or being written at hand-over
 
 
+def _child_env(run_as: str | None) -> dict[str, str]:
+    """The bot's environment. A bot run as a sandbox user also gets no user site-packages, no
+    .pyc writes and a HOME that does not exist (never root's)."""
+    env = dict(os.environ, PYTHONUNBUFFERED="1")
+    if run_as is not None:
+        env.update(PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1", HOME="/nonexistent")
+    return env
+
+
 class BotProcess:
     def __init__(self, bot_dir: Path, log_path: Path | None = None, *,
                  run_as: str | None = None, limits: dict[str, int] | None = None):
@@ -74,7 +83,7 @@ class BotProcess:
         self._enqueued = 0  # items put on _wq (referee thread only)
         self._written = 0  # items fully written, or abandoned on a write error (writer only)
         self._threads: list[threading.Thread] = []
-        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        env = _child_env(run_as)
         # Open the log here so a bad path surfaces to the caller instead of silently
         # leaving stderr undrained (which would block the child in print()).
         log_file = open(self.log_path, "wb") if self.log_path is not None else None

@@ -303,3 +303,16 @@ def test_kill_takes_the_bots_children_with_it(tmp_path):
         time.sleep(0.1)
     assert not pid_exists(child)
     bot.close()
+
+
+def test_child_env_isolated_and_local():
+    from arenabots.bot_proc import _child_env
+    local = _child_env(None)
+    assert local["PYTHONUNBUFFERED"] == "1"
+    assert local.get("HOME") == os.environ.get("HOME")
+    assert "PYTHONNOUSERSITE" not in local or os.environ.get("PYTHONNOUSERSITE")
+    iso = _child_env("arena0")
+    assert iso["PYTHONUNBUFFERED"] == "1"
+    assert iso["PYTHONNOUSERSITE"] == "1"
+    assert iso["PYTHONDONTWRITEBYTECODE"] == "1"
+    assert iso["HOME"] == "/nonexistent"

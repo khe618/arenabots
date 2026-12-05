@@ -1,8 +1,10 @@
 """Ladder job harness: run the matches described by <job_dir>/job.json, write results.json.
 
 Runs inside the no-network sandbox as root (``--isolate``): every bot is extracted afresh per
-match, owned by its own unprivileged user, and removed afterwards. Knows nothing about any
-environment."""
+match, owned by its own unprivileged user, and removed afterwards. Between matches every process
+of the bot users is killed (the job fails if one survives) and their files under /tmp, /dev/shm
+and /var/tmp are deleted. House bots (``house:<name>``) are trusted package code and run as root,
+in the referee's own user, even under ``--isolate``. Knows nothing about any environment."""
 from __future__ import annotations
 
 import argparse
@@ -87,54 +89,117 @@ def _prepare(job_dir: Path, ref: str, env, side: int, isolate: bool) -> tuple[Pa
     return bot, user
 
 
-def _kill_users(users=USERS) -> None:
-    """SIGKILL every process owned by the sandbox users (setsid children escape killpg) and wait."""
+def _user_uids(users) -> set[int]:
     import pwd
-    import signal
     uids = set()
     for u in users:
         try:
             uids.add(pwd.getpwnam(u).pw_uid)
         except KeyError:
             pass
+    return uids
 
-    def owned() -> list[int]:
-        pids = []
-        for d in os.listdir("/proc"):
-            if not d.isdigit():
-                continue
-            try:
-                with open(f"/proc/{d}/status") as f:
-                    for line in f:
-                        if line.startswith("Uid:"):
-                            if int(line.split()[1]) in uids:
-                                pids.append(int(d))
-                            break
-            except OSError:
-                pass
-        return pids
 
-    deadline = time.monotonic() + 5
-    while uids and time.monotonic() < deadline:
-        pids = owned()
-        if not pids:
+def _owned_pids(uids, proc: str = "/proc") -> list[int]:
+    """Live processes whose real uid is in ``uids``. Zombies are skipped: they hold no resources
+    and disappear once their (root) parent reaps them."""
+    pids = []
+    for d in os.listdir(proc):
+        if not d.isdigit():
+            continue
+        uid = state = None
+        try:
+            with open(os.path.join(proc, d, "status")) as f:
+                for line in f:
+                    if line.startswith("State:"):
+                        state = line.split()[1]
+                    elif line.startswith("Uid:"):
+                        uid = int(line.split()[1])
+                    if uid is not None and state is not None:
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+        if uid in uids and state != "Z":
+            pids.append(int(d))
+    return pids
+
+
+def _kill_users(users=USERS, timeout_s: float = 5.0) -> None:
+    """SIGKILL every process owned by the sandbox users (setsid children escape killpg) and wait.
+    Raises if any survive the timeout: the job fails rather than run the next match beside them."""
+    import signal
+    uids = _user_uids(users)
+    if not uids:
+        return
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if not _owned_pids(uids):
             return
         for u in users:
             try:
                 subprocess.run(["pkill", "-KILL", "-u", u], check=False, capture_output=True)
             except OSError:
                 pass
-        for pid in owned():
+        for pid in _owned_pids(uids):
             try:
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, getattr(signal, "SIGKILL", 9))
             except OSError:
                 pass
         time.sleep(0.05)
+    left = _owned_pids(uids)
+    if left:
+        raise RuntimeError(f"sandbox user processes still running after {timeout_s} s: {left[:10]}")
+
+
+SHARED_TMP_DIRS = ("/tmp", "/dev/shm", "/var/tmp")
+
+
+def _owner(path: str) -> int:
+    return os.lstat(path).st_uid
+
+
+def _remove_user_files(uids, roots=SHARED_TMP_DIRS) -> None:
+    """Delete every file, link and directory owned by ``uids`` under the shared writable dirs,
+    so nothing a bot left there reaches the next match. Never follows symlinks."""
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+            keep = []
+            for n in dirnames:
+                full = os.path.join(dirpath, n)
+                try:
+                    mine = _owner(full) in uids
+                except OSError:
+                    continue
+                if mine:
+                    if os.path.islink(full):
+                        _unlink(full)
+                    else:
+                        shutil.rmtree(full, ignore_errors=True)
+                else:
+                    keep.append(n)
+            dirnames[:] = keep
+            for n in filenames:
+                full = os.path.join(dirpath, n)
+                try:
+                    if _owner(full) in uids:
+                        _unlink(full)
+                except OSError:
+                    pass
+
+
+def _unlink(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
 
 
 def _cleanup(job_dir: Path, isolate: bool = False) -> None:
     if isolate:
         _kill_users()
+        _remove_user_files(_user_uids(USERS))
     shutil.rmtree(job_dir / "work", ignore_errors=True)
 
 
