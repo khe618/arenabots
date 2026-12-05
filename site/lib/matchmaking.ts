@@ -3,13 +3,13 @@ import type { Db } from "@/lib/db";
 import { bots, botVersions, matches } from "@/lib/db/schema";
 import { DEFAULT_SIGMA, ordinal } from "@/lib/rating";
 
-type Candidate = { id: string; botId: string; mu: number; sigma: number };
+type Candidate = { id: string; botId: string; mu: number; sigma: number; isHouse: boolean };
 
 const DAY_MS = 24 * 3600 * 1000;
 
 async function activeVersions(db: Db, env: string): Promise<Candidate[]> {
   return db
-    .select({ id: botVersions.id, botId: botVersions.botId, mu: botVersions.mu, sigma: botVersions.sigma })
+    .select({ id: botVersions.id, botId: botVersions.botId, mu: botVersions.mu, sigma: botVersions.sigma, isHouse: bots.isHouse })
     .from(botVersions)
     .innerJoin(bots, eq(bots.id, botVersions.botId))
     .where(and(eq(bots.env, env), eq(botVersions.state, "active")))
@@ -40,7 +40,7 @@ export async function placementOpponents(db: Db, versionId: string, n = 5): Prom
  * A is drawn with weight 1/(1 + rankIndex/10) + sigma/(25/3) (rankIndex in ordinal order, 0 = top).
  * B is the nearest by mu within 2*max(sigmaA, sigmaB) that A has not played in the last 24 h,
  * else the nearest overall. Pairs already produced by this call are avoided while an in-window
- * alternative exists. Never pairs two versions of the same bot.
+ * alternative exists. Never pairs two versions of the same bot, nor two house bots.
  */
 export async function backgroundPairs(
   db: Db,
@@ -50,7 +50,7 @@ export async function backgroundPairs(
   rng: () => number = Math.random,
 ): Promise<[string, string][]> {
   const cands = (await activeVersions(db, env)).sort((x, y) => ordinal(y) - ordinal(x) || (x.id < y.id ? -1 : 1));
-  if (cands.length < 2 || count <= 0) return [];
+  if (cands.length < 2 || count <= 0 || cands.every((c) => c.isHouse)) return [];
 
   const since = new Date(now.getTime() - DAY_MS);
   const recentRows = await db
@@ -76,9 +76,9 @@ export async function backgroundPairs(
   for (let k = 0; k < count; k++) {
     const a = pickA();
     const opps = cands
-      .filter((c) => c.botId !== a.botId)
+      .filter((c) => c.botId !== a.botId && !(a.isHouse && c.isHouse))
       .sort((x, y) => Math.abs(x.mu - a.mu) - Math.abs(y.mu - a.mu) || (x.id < y.id ? -1 : 1));
-    if (!opps.length) continue; // every active version belongs to A's bot
+    if (!opps.length) continue; // every possible opponent is A's own bot (or A and all others are house bots)
     const inWindow = (c: Candidate) => Math.abs(c.mu - a.mu) <= 2 * Math.max(a.sigma, c.sigma);
     // Prefer a pair neither played in 24 h nor already produced by this call; then one not played
     // in 24 h; then the nearest overall.

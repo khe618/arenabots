@@ -61,7 +61,35 @@ describe("handleKick", () => {
     const { d, scheduled } = deps({ run: vi.fn(async () => ({ ran: true, more: true })) });
     handleKick(req("s3cret"), d);
     await scheduled[0]();
-    expect(d.kick).toHaveBeenCalledWith("https://site.test/api/runner/kick", "s3cret");
+    expect(d.kick).toHaveBeenCalledWith("https://site.test", "s3cret");
+  });
+
+  it("chains to SITE_URL, never to the request's host, when configured", async () => {
+    vi.stubEnv("SITE_URL", "https://arenabots.example");
+    try {
+      const { d, scheduled } = deps({ run: vi.fn(async () => ({ ran: true, more: true })) });
+      handleKick(req("s3cret"), d);
+      await scheduled[0]();
+      expect(d.kick).toHaveBeenCalledWith("https://arenabots.example", "s3cret");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not chain in production without a configured base", async () => {
+    vi.stubEnv("SITE_URL", "");
+    vi.stubEnv("VERCEL_PROJECT_PRODUCTION_URL", "");
+    vi.stubEnv("VERCEL", "1");
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { d, scheduled } = deps({ run: vi.fn(async () => ({ ran: true, more: true })) });
+      handleKick(req("s3cret"), d);
+      await scheduled[0]();
+      expect(d.kick).not.toHaveBeenCalled();
+      expect(err).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("logs and swallows a failure in the deferred work", async () => {

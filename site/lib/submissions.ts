@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
-import { bots, botVersions, matches } from "@/lib/db/schema";
+import { bots, botVersions, jobs, matches } from "@/lib/db/schema";
 import type { BlobStore } from "@/lib/blob";
 import { envs } from "@/lib/envs";
 import { userFromBearer } from "@/lib/tokens";
@@ -11,6 +11,8 @@ import { budgetNotice } from "@/lib/budget";
 export const MAX_ZIP_BYTES = 20 * 1024 * 1024;
 export const RATE_LIMIT = 5;
 export const RATE_WINDOW_MS = 24 * 3600 * 1000;
+/** jobs.error of a placement closed because a newer version of the bot was finalized. */
+export const SUPERSEDED = "superseded by a newer version";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const json = (body: unknown, status = 200, headers?: Record<string, string>) =>
@@ -104,14 +106,34 @@ export async function handleFinalize(db: Db, blob: BlobStore, req: Request, vers
   if (!head) return bad("upload not found; upload the zip before finalizing");
   if (head.size !== v.v.size) return bad(`uploaded size ${head.size} does not match declared size ${v.v.size}`);
   // Claim the version and enqueue its placement atomically: never a queued version without a job.
+  // Older versions of the same bot still waiting in the queue are superseded: retired, their
+  // placement jobs closed unplayed. One already placing finishes (activate() keeps the newest).
   const claimed = await db.transaction(async (tx) => {
     const rows = await tx
       .update(botVersions)
       .set({ state: "queued" })
       .where(and(eq(botVersions.id, versionId), eq(botVersions.state, "uploaded")))
       .returning({ id: botVersions.id });
-    if (rows.length) await enqueuePlacement(tx, versionId);
-    return rows.length > 0;
+    if (!rows.length) return false;
+    const superseded = await tx
+      .update(botVersions)
+      .set({ state: "retired" })
+      .where(and(eq(botVersions.botId, v.v.botId), eq(botVersions.state, "queued"), lt(botVersions.number, v.v.number)))
+      .returning({ id: botVersions.id });
+    if (superseded.length) {
+      await tx
+        .update(jobs)
+        .set({ state: "done", error: SUPERSEDED })
+        .where(
+          and(
+            eq(jobs.kind, "placement"),
+            eq(jobs.state, "queued"),
+            inArray(sql`(${jobs.payload}->>'versionId')::uuid`, superseded.map((r) => r.id)),
+          ),
+        );
+    }
+    await enqueuePlacement(tx, versionId);
+    return true;
   });
   if (!claimed) return notFound();
   return json({ state: "queued", notice: await budgetNotice(db, now) });

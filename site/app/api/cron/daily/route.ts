@@ -2,7 +2,7 @@ import { after } from "next/server";
 import { getDb } from "@/lib/db";
 import { getBlob } from "@/lib/blob";
 import { prune } from "@/lib/retention";
-import { sendKick } from "@/lib/runner/kick";
+import { kickFrom } from "@/lib/runner/kick";
 import { bearerOk } from "@/lib/secret";
 
 export const dynamic = "force-dynamic";
@@ -23,6 +23,6 @@ export async function GET(req: Request) {
     console.error("replay prune failed:", e); // the kick still goes out
   }
   const kickSecret = process.env.KICK_SECRET;
-  if (kickSecret) after(() => sendKick(req.url, kickSecret));
+  if (kickSecret) after(() => kickFrom(req.url, kickSecret));
   return Response.json({ pruned, kicked: Boolean(kickSecret) });
 }

@@ -4,6 +4,25 @@ import { backgroundPairs, placementOpponents } from "@/lib/matchmaking";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
 
+describe("backgroundPairs and house bots", () => {
+  it("never pairs two house bots", async () => {
+    const db = await freshDb();
+    const houses = [];
+    for (let i = 0; i < 4; i++) houses.push((await addBot(db, { name: `h${i}`, mu: 25 + i, isHouse: true })).version.id);
+    const user = await addBot(db, { name: "u", mu: 40 });
+    const pairs = await backgroundPairs(db, ENV, 50, NOW, seededRng(7));
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [a, b] of pairs) expect(houses.includes(a) && houses.includes(b)).toBe(false);
+    expect(pairs.every(([a, b]) => a === user.version.id || b === user.version.id)).toBe(true);
+  });
+
+  it("returns nothing when only house bots are active", async () => {
+    const db = await freshDb();
+    for (let i = 0; i < 3; i++) await addBot(db, { name: `h${i}`, isHouse: true });
+    expect(await backgroundPairs(db, ENV, 10, NOW, seededRng(1))).toEqual([]);
+  });
+});
+
 describe("placementOpponents", () => {
   it("picks the nearest-mu bots and excludes its own bot's other versions", async () => {
     const db = await freshDb();

@@ -1,6 +1,30 @@
 import { secretOk } from "@/lib/secret";
 import type { RunOnceResult } from "./run";
 
+const deployed = () => Boolean(process.env.VERCEL) || process.env.NODE_ENV === "production";
+
+/**
+ * Where runner kicks go: SITE_URL, else the Vercel production URL, else (development only) the
+ * origin of the request at hand. Never a request's own Host header in production, so a request
+ * with a forged Host cannot send the kick secret elsewhere. Null when nothing is configured.
+ */
+export function kickBase(requestUrl?: string): string | null {
+  if (process.env.SITE_URL) return process.env.SITE_URL;
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) return `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`;
+  if (deployed() || !requestUrl) return null;
+  return new URL(requestUrl).origin;
+}
+
+/** kickBase + sendKick for the routes that start a run (finalize, daily cron); logs when no base is configured. */
+export async function kickFrom(requestUrl: string, secret: string): Promise<void> {
+  const base = kickBase(requestUrl);
+  if (!base) {
+    console.error("runner kick skipped: set SITE_URL");
+    return;
+  }
+  await sendKick(base, secret);
+}
+
 /** POSTs a kick without waiting for its run: it keeps going server-side after we hang up. */
 export async function sendKick(base: string, secret: string): Promise<void> {
   try {
@@ -39,7 +63,11 @@ export function handleKick(req: Request, deps: KickDeps): Response {
     try {
       const result = await deps.run();
       if (result.error) console.error(`kick run failed: ${result.error}`);
-      if (result.more) await kick(req.url, secret!);
+      if (result.more) {
+        const base = kickBase(req.url);
+        if (base) await kick(base, secret!);
+        else console.error("runner kick chain stopped: set SITE_URL");
+      }
     } catch (e) {
       console.error("kick run crashed:", e);
     }

@@ -19,6 +19,8 @@ export const users = pgTable("users", {
   avatarUrl: text("avatar_url"),
   isSystem: boolean("is_system").notNull().default(false),
   createdAt: createdAt(),
+  /** Last GitHub sign-in (login refresh): a login another account once held resolves to the newest. */
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const apiTokens = pgTable("api_tokens", {

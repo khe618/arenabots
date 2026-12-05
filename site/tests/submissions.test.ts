@@ -5,7 +5,7 @@ import { users, jobs, botVersions, budgetMonths, bots } from "@/lib/db/schema";
 import { createToken, revokeToken } from "@/lib/tokens";
 import { memoryBlobStore } from "@/lib/blob";
 import { envs } from "@/lib/envs";
-import { handleCreateSubmission, handleFinalize, handleMyBots, isUniqueViolation } from "@/lib/submissions";
+import { handleCreateSubmission, handleFinalize, handleMyBots, isUniqueViolation, SUPERSEDED } from "@/lib/submissions";
 
 const ENV = envs()[0].name;
 const SHA = "a".repeat(64);
@@ -148,6 +148,29 @@ describe("submissions", () => {
     expect((await db.select().from(bots))[0].name).toBe("robo");
     const [v1, v2] = await Promise.all([a.body.versionId, b.body.versionId].map(async (id) => (await db.select().from(botVersions).where(eq(botVersions.id, id)))[0]));
     expect(v1.botId).toBe(v2.botId);
+  });
+
+  it("finalizing supersedes older versions of the bot still queued, not one already placing", async () => {
+    const { db, blob, token } = await setup();
+    const vs = [];
+    for (let i = 0; i < 3; i++) {
+      const { body } = await submit(db, blob, token);
+      await blob.put(body.pathname, new Uint8Array(10));
+      vs.push(body.versionId as string);
+    }
+    expect((await handleFinalize(db, blob, fin(token), vs[0])).status).toBe(200);
+    expect((await handleFinalize(db, blob, fin(token), vs[1])).status).toBe(200);
+    const state = async (id: string) => (await db.select().from(botVersions).where(eq(botVersions.id, id)))[0].state;
+    const jobOf = async (id: string) => (await db.select().from(jobs)).find((j) => (j.payload as { versionId: string }).versionId === id)!;
+    expect(await state(vs[0])).toBe("retired");
+    expect(await jobOf(vs[0])).toMatchObject({ state: "done", error: SUPERSEDED });
+    expect(await jobOf(vs[1])).toMatchObject({ state: "queued" });
+    // v2 starts placing; finalizing v3 leaves it alone.
+    await db.update(botVersions).set({ state: "placing" }).where(eq(botVersions.id, vs[1]));
+    expect((await handleFinalize(db, blob, fin(token), vs[2])).status).toBe(200);
+    expect(await state(vs[1])).toBe("placing");
+    expect(await jobOf(vs[1])).toMatchObject({ state: "queued" });
+    expect(await state(vs[2])).toBe("queued");
   });
 
   it("finalizing twice 404s the second time", async () => {

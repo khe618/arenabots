@@ -12,7 +12,8 @@ import { DEFAULT_MU, DEFAULT_SIGMA } from "@/lib/rating";
 
 /** GitHub ids start at 1, so 0 never collides with a real account. */
 export const SYSTEM_GITHUB_ID = 0;
-export const SYSTEM_LOGIN = "arenabots";
+/** GitHub logins cannot contain "_", so no real account can ever have this one. */
+export const SYSTEM_LOGIN = "arenabots_house";
 
 export async function seed(db: Db): Promise<void> {
   const [sys] = await db

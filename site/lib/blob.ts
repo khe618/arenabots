@@ -113,8 +113,10 @@ export function memoryBlobStore(): MemoryBlobStore {
 
 const g = globalThis as unknown as { __arenaMemBlob?: MemoryBlobStore };
 
+/** Vercel Blob when BLOB_READ_WRITE_TOKEN is set; else an in-memory store (local dev only). */
 export function getBlob(): BlobStore {
   if (process.env.BLOB_READ_WRITE_TOKEN) return vercelBlobStore();
+  if (process.env.VERCEL || process.env.NODE_ENV === "production") throw new Error("BLOB_READ_WRITE_TOKEN is not set");
   return getMemoryBlob();
 }
 

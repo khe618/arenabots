@@ -89,6 +89,17 @@ describe("pages", () => {
   });
 });
 
+describe("userPage login lookup", () => {
+  it("prefers a real account over the system user, then the most recently signed-in", async () => {
+    const db = await freshDb();
+    const { users } = await import("@/lib/db/schema");
+    await db.insert(users).values({ githubId: 0, login: "dup", isSystem: true });
+    await db.insert(users).values({ githubId: 901, login: "dup", avatarUrl: "old", updatedAt: new Date("2026-01-01T00:00:00Z") });
+    await db.insert(users).values({ githubId: 902, login: "dup", avatarUrl: "new", updatedAt: new Date("2026-06-01T00:00:00Z") });
+    expect((await userPage(db, "dup"))!.user.avatarUrl).toBe("new");
+  });
+});
+
 describe("featuredMatch", () => {
   it("prefers a match between top-5 bots, else the latest", async () => {
     const db = await freshDb();

@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import type { Db } from "@/lib/db";
 import { bots, botVersions, matches, ratingEvents, series, users } from "@/lib/db/schema";
 import { envs } from "@/lib/envs";
@@ -163,7 +163,9 @@ export type UserPage = {
 };
 
 export async function userPage(db: Db, login: string): Promise<UserPage | null> {
-  const [u] = await db.select().from(users).where(eq(users.login, login)).limit(1);
+  // Logins are not unique (a renamed GitHub account's old login can be taken by another): prefer a
+  // real account, then the one that signed in most recently.
+  const [u] = await db.select().from(users).where(eq(users.login, login)).orderBy(asc(users.isSystem), desc(users.updatedAt)).limit(1);
   if (!u) return null;
   const rows = await db
     .select({ id: bots.id, name: bots.name, env: bots.env, isHouse: bots.isHouse, mu: botVersions.mu, sigma: botVersions.sigma, games: botVersions.games })
