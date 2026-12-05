@@ -1,0 +1,35 @@
+{
+  "name": "site",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint"
+  },
+  "dependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@neondatabase/serverless": "^1.2.2",
+    "@vercel/blob": "^2.9.0",
+    "@vercel/sandbox": "^5.2.0",
+    "drizzle-orm": "^0.45.4",
+    "next": "16.5.0",
+    "next-auth": "^5.0.0-beta.32",
+    "openskill": "^5.0.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@types/ws": "^8.18.2",
+    "drizzle-kit": "^0.31.11",
+    "eslint": "^10",
+    "eslint-config-next": "16.5.0",
+    "typescript": "^5",
+    "vitest": "^5.1.2"
+  }
+}
