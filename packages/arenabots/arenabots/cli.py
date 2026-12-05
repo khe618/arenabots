@@ -9,6 +9,7 @@ import json
 import shutil
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 
 from . import client, registry
@@ -257,42 +258,52 @@ def cmd_submit(args) -> int:
         if args.name:
             body["name"] = args.name
         sub = client.api("POST", "/api/submissions", token, body)
-        client.upload_to_blob(sub["uploadUrl"], sub["clientToken"], sub["pathname"], data)
+        vid, num, up, ct, pn = client.need(sub, "versionId", "number", "uploadUrl", "clientToken", "pathname")
+        client.upload_to_blob(up, ct, pn, data)
         try:
-            fin = client.api("POST", f"/api/submissions/{sub['versionId']}/finalize", token, {})
+            fin = client.api("POST", f"/api/submissions/{vid}/finalize", token, {})
         except client.ClientError as e:
             raise client.ClientError(f"{e}; please resubmit") from None
-        return sub, fin
+        return num, fin
 
-    sub, fin = _logged_in_call(go)
+    num, fin = _logged_in_call(go)
     notice = fin.get("notice")
-    human = f"submitted version {sub['number']}: {fin.get('state')}"
+    human = f"submitted version {num}: {fin.get('state')}"
     if notice:
         human += f"\nnotice: {notice}"
-    _emit(args, {"ok": True, "version": sub["number"], "state": fin.get("state"), "notice": notice}, human)
+    _emit(args, {"ok": True, "version": num, "state": fin.get("state"), "notice": notice}, human)
     return 0
 
 
 def cmd_status(args) -> int:
     token = _logged_in_call(client.load_token)
-    path = "/api/me/bots" + (f"?env={args.env}" if args.env else "")
+    path = "/api/me/bots" + ("?env=" + urllib.parse.quote(args.env, safe="") if args.env else "")
     data = _logged_in_call(lambda: client.api("GET", path, token))
     lines = []
-    for b in data.get("bots", []):
-        lines.append(f"{b['name']} ({b['env']})")
-        for v in b.get("versions", []):
-            r = v.get("rating") or {}
-            w = v.get("wdl") or {}
-            line = (f"  v{v['number']} {v['state']}  rating {r.get('ordinal', 0):.1f}  games {v.get('games', 0)}  "
-                    f"{w.get('wins', 0)}W {w.get('draws', 0)}D {w.get('losses', 0)}L")
-            if v.get("failReason"):
-                line += f"  failed: {v['failReason']}"
-            lines.append(line)
-        for m in b.get("recentMatches", []):
-            lines.append(f"  match {m['result']} vs {m['opponent']}  {m['url']}")
+    try:
+        bots = data["bots"]
+        for b in bots:
+            lines.append(f"{b['name']} ({b['env']})")
+            for v in b["versions"]:
+                r = v.get("rating") or {}
+                w = v.get("wdl") or {}
+                o = r.get("ordinal")
+                line = (f"  v{v['number']} {v['state']}  rating {o:.1f}" if isinstance(o, (int, float))
+                        else f"  v{v['number']} {v['state']}  rating -")
+                line += (f"  games {v.get('games') or 0}  "
+                         f"{w.get('wins', 0)}W {w.get('draws', 0)}D {w.get('losses', 0)}L")
+                if v.get("failReason"):
+                    line += f"  failed: {v['failReason']}"
+                lines.append(line)
+            for m in b.get("recentMatches") or []:
+                lines.append(f"  match {m['result']} vs {m['opponent']}  {m['url']}")
+        if not isinstance(bots, list):
+            raise TypeError
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise CliError("unexpected response from server") from None
     if data.get("notice"):
         lines.append(f"notice: {data['notice']}")
-    _emit(args, {"ok": True, "bots": data.get("bots", []), "notice": data.get("notice")},
+    _emit(args, {"ok": True, "bots": bots, "notice": data.get("notice")},
           "\n".join(lines) or "no bots yet")
     return 0
 

@@ -5,6 +5,7 @@ Standard library only.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -40,11 +41,9 @@ def config_path() -> Path:
 def save_token(token: str) -> None:
     p = config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps({"token": token}), encoding="utf-8")
-    try:
-        p.chmod(0o600)
-    except OSError:
-        pass
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps({"token": token}))
 
 
 def load_token() -> str:
@@ -58,14 +57,17 @@ def load_token() -> str:
 
 
 def _request(method: str, url: str, headers: dict, body: bytes | None = None) -> tuple[int, dict]:
-    req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            status, raw = r.status, r.read()
-    except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read()
-    except urllib.error.URLError as e:
-        raise ClientError(f"cannot reach {url}: {e.reason}") from None
+        req = urllib.request.Request(url, data=body, method=method, headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                status, raw = r.status, r.read()
+        except urllib.error.HTTPError as e:
+            status, raw = e.code, e.read()
+        except urllib.error.URLError as e:
+            raise ClientError(f"cannot reach {url}: {e.reason}") from None
+    except (OSError, ValueError, http.client.HTTPException) as e:
+        raise ClientError(f"request to {url} failed: {type(e).__name__}: {e}") from None
     try:
         data = json.loads(raw) if raw else {}
     except ValueError:
@@ -92,11 +94,19 @@ def api(method: str, path: str, token: str, payload: dict | None = None, ok=(200
 
 def zip_bot(bot_dir: Path) -> bytes:
     buf = io.BytesIO()
+    root = str(bot_dir)
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for p in sorted(Path(bot_dir).rglob("*")):
-            rel = p.relative_to(bot_dir)
-            if p.is_file() and not (set(rel.parts[:-1]) & _SKIP_DIRS):
-                z.write(p, rel.as_posix())
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(d for d in dirnames
+                                 if d not in _SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d)))
+            for fn in sorted(filenames):
+                full = Path(dirpath, fn)
+                if full.is_symlink():
+                    continue
+                info = zipfile.ZipInfo(full.relative_to(root).as_posix(), (1980, 1, 1, 0, 0, 0))
+                info.compress_type = zipfile.ZIP_DEFLATED
+                info.external_attr = 0o644 << 16
+                z.writestr(info, full.read_bytes())
     return buf.getvalue()
 
 
@@ -122,3 +132,11 @@ def upload_to_blob(upload_url: str, client_token: str, pathname: str, data: byte
 
 def sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def need(d: dict, *keys: str):
+    """Required keys of a server response; anything else is an unexpected-response error."""
+    try:
+        return [d[k] for k in keys] if len(keys) > 1 else d[keys[0]]
+    except (KeyError, TypeError):
+        raise ClientError("unexpected response from server") from None

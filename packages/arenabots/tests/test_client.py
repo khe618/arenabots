@@ -21,6 +21,7 @@ class Fake:
         self.uploads = []
         self.absolute_upload = False
         self.finalize_status = 200
+        self.mode = None
         self.bots = {"bots": [{"env": "tanks", "name": "mybot", "versions": [
             {"number": 1, "state": "rated", "rating": {"mu": 25.0, "sigma": 8.0, "ordinal": 1.0},
              "games": 3, "wdl": {"wins": 2, "draws": 0, "losses": 1}, "failReason": None,
@@ -36,7 +37,21 @@ def fake(tmp_path, monkeypatch):
             pass
 
         def _send(self, code, obj):
+            if f.mode == "empty" and code == 200 and self.command == "POST":
+                obj = {}
             body = json.dumps(obj).encode()
+            if f.mode == "drop":
+                self.wfile.write(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{")
+                self.wfile.flush()
+                self.close_connection = True
+                return
+            if f.mode == "garbage":
+                body = b"<html>nope"
+                self.send_response(200)
+                self.send_header("content-length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             self.send_response(code)
             self.send_header("content-type", "application/json")
             self.send_header("content-length", str(len(body)))
@@ -171,3 +186,41 @@ def test_zip_skips_venv_and_pycache(tmp_path):
     names = zipfile.ZipFile(io.BytesIO(zip_bot(d))).namelist()
     assert "agent.py" in names
     assert not any(n.split("/")[0] in (".venv", "__pycache__", "node_modules", ".git") for n in names)
+
+
+def one_error(p):
+    assert p.returncode == 1 and "Traceback" not in p.stderr
+    out = json.loads(p.stdout)
+    assert out["ok"] is False and out["error"]
+
+
+@pytest.mark.parametrize("mode", ["garbage", "drop"])
+def test_malformed_or_dropped_responses_exit_1(fake, mode):
+    login(fake)
+    fake.mode = mode
+    one_error(cli("status", "--json"))
+    one_error(cli("submit", str(GOOD), "--env", "tanks", "--json"))
+
+
+def test_submit_response_missing_keys(fake):
+    login(fake)
+    fake.mode = "empty"
+    p = cli("submit", str(GOOD), "--env", "tanks", "--json")
+    one_error(p)
+    assert "unexpected response" in json.loads(p.stdout)["error"]
+
+
+def test_status_missing_keys_and_null_ordinal(fake):
+    login(fake)
+    fake.bots["bots"][0]["versions"][0]["rating"]["ordinal"] = None
+    p = cli("status", "--json")
+    assert p.returncode == 0
+    fake.bots = {"bots": [{"env": "tanks"}]}
+    one_error(cli("status", "--json"))
+
+
+def test_bad_url_and_bad_token(fake, monkeypatch):
+    monkeypatch.setenv("ARENABOTS_URL", "http://[bad")
+    one_error(cli("login", "--token", TOKEN, "--json"))
+    monkeypatch.setenv("ARENABOTS_URL", fake.url)
+    one_error(cli("login", "--token", "a\nb", "--json"))
