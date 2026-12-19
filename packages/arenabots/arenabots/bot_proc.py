@@ -46,6 +46,12 @@ class _Request:
         self.writer_idle = writer_idle  # nothing else was queued or being written at hand-over
 
 
+def _primary_gid(user: str) -> int:
+    import pwd  # POSIX only; run_as is refused on Windows before this is reached
+
+    return pwd.getpwnam(user).pw_gid
+
+
 def _child_env(run_as: str | None, limited: bool = False) -> dict[str, str]:
     """The bot's environment. A bot run as a sandbox user also gets no user site-packages, no
     .pyc writes and a HOME that does not exist (never root's). A limited bot (run with resource
@@ -119,7 +125,10 @@ class BotProcess:
                 cwd=str(self.bot_dir),  # keeps the referee's cwd off the bot's sys.path
                 # Its own process group on POSIX, so _kill takes any children with it.
                 start_new_session=os.name != "nt",
-                **({"user": run_as, "group": run_as, "extra_groups": []} if run_as is not None else {}),
+                # The user's primary group, not a group named like the user: not every image
+                # has one (the Vercel sandbox's nobody user has no group named nobody).
+                **({"user": run_as, "group": _primary_gid(run_as), "extra_groups": []}
+                   if run_as is not None else {}),
                 **({"preexec_fn": preexec} if preexec is not None else {}),
             )
         except BaseException:
