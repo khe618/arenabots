@@ -8,7 +8,8 @@
     "start": "next start",
     "lint": "eslint",
     "db:migrate": "tsx scripts/migrate.ts",
-    "db:seed": "tsx scripts/seed.ts"
+    "db:seed": "tsx scripts/seed.ts",
+    "db:showcase": "tsx scripts/showcase.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.1",
