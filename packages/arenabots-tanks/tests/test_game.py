@@ -1,4 +1,4 @@
-"""Tanks match rules: firing, heat, projectiles, damage and match end."""
+"""Tanks match rules: firing, ammo, projectiles, damage and match end."""
 import math
 import time
 
@@ -38,15 +38,27 @@ def test_is_a_match():
     assert isinstance(TanksMatch(seed=1), Match)
 
 
-def test_heat_limits_fire_rate():
+def test_ammo_limits_fire_rate():
     m = TanksMatch(seed=0, layout=OPEN)
-    max_heat = 0.0
+    assert m.ammo == [P.AMMO_MAX, P.AMMO_MAX]
+    min_ammo = P.AMMO_MAX
     for _ in range(60):  # 3 s
         m.step([FIRE, NOOP])
-        max_heat = max(max_heat, m.heat[0])
+        min_ammo = min(min_ammo, m.ammo[0])
+        assert 0 <= m.ammo[0] <= P.AMMO_MAX
     assert 5 <= m.stats[0]["shots"] <= 9
-    assert max_heat <= P.HEAT_MAX
+    assert min_ammo < P.AMMO_PER_SHOT  # the burst emptied the gun
     assert m.stats[1]["shots"] == 0
+    assert m.ammo[1] == P.AMMO_MAX
+
+
+def test_ammo_refills_to_max():
+    m = TanksMatch(seed=0, layout=OPEN)
+    for _ in range(20):  # 1 s of fire: the 4-shot burst and more
+        m.step([FIRE, NOOP])
+    for _ in range(int(P.CONTROL_HZ * P.AMMO_MAX / P.AMMO_REGEN_PER_S) + 1):
+        m.step([NOOP, NOOP])
+    assert m.ammo[0] == P.AMMO_MAX
 
 
 def test_shot_hits_stationary_target():
@@ -93,7 +105,7 @@ def test_events_and_frame_shape():
     assert [e["k"] for e in f["ev"]] == ["shot"]
     assert f["ev"][0]["s"] == 0
     assert len(f["proj"]) == 1 and f["proj"][0][0] == 0
-    assert set(f["tanks"][0]) == {"x", "y", "yaw", "tur", "hp", "heat"}
+    assert set(f["tanks"][0]) == {"x", "y", "yaw", "tur", "hp", "ammo"}
     kinds = []
     for _ in range(20):
         m.step([NOOP, NOOP])
@@ -160,7 +172,7 @@ def test_projectile_pool_exhaustion_is_safe():
     m = TanksMatch(seed=0, layout=OPEN)
     m.place(0, -3.5, -3.5, math.pi / 4)
     for _ in range(P.PROJECTILES_PER_TANK + 2):
-        m.heat[0] = 0.0  # test-only: defeat heat and cooldown to empty the pool
+        m.ammo[0] = P.AMMO_MAX  # test-only: defeat ammo and cooldown to empty the pool
         m._last_shot[0] = -1e9
         m.step([FIRE, NOOP])
     assert m.stats[0]["shots"] == P.PROJECTILES_PER_TANK

@@ -1,4 +1,4 @@
-"""TanksMatch: physics stepping, firing, heat, projectiles, damage and match end.
+"""TanksMatch: physics stepping, firing, ammo, projectiles, damage and match end.
 
 Design notes
 - One MjModel per match: firing mutates model.geom_contype / geom_conaffinity /
@@ -79,7 +79,7 @@ class TanksMatch:
         m = self.model
 
         self.health = [P.HEALTH_MAX, P.HEALTH_MAX]
-        self.heat = [0.0, 0.0]
+        self.ammo = [P.AMMO_MAX, P.AMMO_MAX]
         self.time_s = 0.0
         self.steps = 0
         self.done = False
@@ -152,7 +152,7 @@ class TanksMatch:
         acts = [_clean_action(actions[s] if s < len(actions) else None) for s in (0, 1)]
         for s in (0, 1):
             self.data.ctrl[3 * s:3 * s + 3] = acts[s][:3]
-            self.heat[s] = max(0.0, self.heat[s] - P.HEAT_COOL_PER_S / P.CONTROL_HZ)
+            self.ammo[s] = min(P.AMMO_MAX, self.ammo[s] + P.AMMO_REGEN_PER_S / P.CONTROL_HZ)
         for s in (0, 1):
             if acts[s][3] > 0:
                 self._try_fire(s)
@@ -177,7 +177,7 @@ class TanksMatch:
                 "yaw": round(_yaw(d.qpos[q + 3:q + 7]), 3),
                 "tur": round(_wrap(float(d.qpos[self._turret_q[s]])), 3),
                 "hp": round(self.health[s], 2),
-                "heat": round(self.heat[s], 2),
+                "ammo": round(self.ammo[s], 2),
             })
         proj = []
         for p, st in enumerate(self._p_state):
@@ -206,7 +206,7 @@ class TanksMatch:
                 "wall_thickness": P.WALL_THICKNESS,
                 "block_height": P.BLOCK_HEIGHT,
                 "health_max": P.HEALTH_MAX,
-                "heat_max": P.HEAT_MAX,
+                "ammo_max": P.AMMO_MAX,
                 "cone_half_angle": P.CONE_HALF_ANGLE,
                 "sensor_range": P.SENSOR_RANGE,
             },
@@ -214,7 +214,7 @@ class TanksMatch:
 
     # --- internals ------------------------------------------------------------
     def _try_fire(self, s: int) -> None:
-        if self.heat[s] + P.HEAT_PER_SHOT > P.HEAT_MAX:
+        if self.ammo[s] < P.AMMO_PER_SHOT:
             return
         if self.time_s - self._last_shot[s] < P.COOLDOWN_S - 1e-9:
             return
@@ -244,7 +244,7 @@ class TanksMatch:
         self._p_fired[p] = self._substep
         h = math.hypot(direction[0], direction[1])
         self._p_dir[p] = (float(direction[0]) / h, float(direction[1]) / h) if h > 1e-9 else (0.0, 0.0)
-        self.heat[s] += P.HEAT_PER_SHOT
+        self.ammo[s] -= P.AMMO_PER_SHOT
         self._last_shot[s] = self.time_s
         self.stats[s]["shots"] += 1
         self._events.append({"k": "shot", "s": s})

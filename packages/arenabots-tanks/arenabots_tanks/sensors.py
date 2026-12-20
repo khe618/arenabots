@@ -3,7 +3,7 @@
 Observation (all plain floats, JSON-ready):
 
     self    [vx, vy, yaw_rate, sin(yaw), cos(yaw), turret_rel_angle, turret_rate,
-             heat/HEAT_MAX, hp/HEALTH_MAX, time_left/match_length]
+             ammo/AMMO_MAX, hp/HEALTH_MAX, time_left/match_length]
             vx, vy in the chassis frame (+x forward, +y left).
     enemy   [visible, rel_x, rel_y, rel_vx, rel_vy] in the turret frame (+x along
             the barrel), all zero when not visible. Visible iff the enemy chassis
@@ -129,7 +129,7 @@ class Sensors:
         own = (
             cy * vxw + sy * vyw, -sy * vxw + cy * vyw, wz, sy, cy,
             _wrap(float(qpos[m._turret_q[s]])), float(qvel[self._turret_v[s]]),
-            m.heat[s] / P.HEAT_MAX, max(0.0, m.health[s]) / P.HEALTH_MAX, float(time_left),
+            m.ammo[s] / P.AMMO_MAX, max(0.0, m.health[s]) / P.HEALTH_MAX, float(time_left),
         )
 
         # enemy: cone, range, line of sight

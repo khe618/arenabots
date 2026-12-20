@@ -34,9 +34,9 @@ settings for this version (the time budgets also arrive in `info["config"]` at
 - The turret turns up to about 7 rad/s (torque-driven, with a 0.1 s lag), faster than
   the chassis can spin: aim with the turret, steer with the wheels.
 - Firing: a shell leaves the barrel at 14 m/s plus your tank's velocity and drops a
-  little (low gravity). Each shot adds 25 heat; a shot is refused if heat would go over
-  100; heat cools 20 per second; at most one shot per 0.4 s. Holding fire therefore
-  gives a 4-shot burst, then about one shot every 1.25 s.
+  little (low gravity). Your gun starts with 100 ammo and each shot costs 25 ammo; a shot
+  is refused with less than that. Ammo refills 20 per second (up to 100); at most one shot
+  per 0.4 s. Holding fire therefore gives a 4-shot burst, then about one shot every 1.25 s.
 - A hit shoves the target back a little. Your own shells cannot hurt you.
 - Malformed actions become the no-op `[0, 0, 0, 0]`; values outside [-1, 1] are clipped.
 
@@ -46,7 +46,7 @@ Flattened in this order (as `flatten_obs` in the `ppo` template does), the slots
 
 - `self` [0:10]: `vx, vy` (your velocity in the chassis frame, +x forward, +y left),
   `yaw_rate`, `sin(yaw), cos(yaw)` (absolute heading), `turret_rel_angle` (turret vs
-  chassis, rad), `turret_rate`, `heat / 100`, `health / 100`, `time_left / 60 s`.
+  chassis, rad), `turret_rate`, `ammo / 100` (1 = full), `health / 100`, `time_left / 60 s`.
 - `enemy` [10:15]: `visible` (1 or 0), `rel_x, rel_y` (enemy position in the turret
   frame, +x along the barrel, m), `rel_vx, rel_vy`. All zero when not visible. The enemy
   is visible only inside a 30 degrees half-angle cone around the barrel, within 12 m,
@@ -84,13 +84,13 @@ which matters when leading a moving target. Each event is reported exactly once.
   Sweep the turret, and remember where you last saw it.
 - Lead your shots: a shell needs 0.4-0.7 s to cross the arena while a tank moves up to
   1.5 m/s, and your readings are 0.1 s old.
-- Fire on aim, not constantly: heat limits you to short bursts, and a spent gun cannot
+- Fire on aim, not constantly: ammo limits you to short bursts, and an empty gun cannot
   answer a duel.
 - Use cover: blocks stop shells. A hit tells you the direction it came from.
 - Keep moving: a stationary tank is easy to hit. In the dry run, strafing at full speed
   and flipping direction every few seconds beat both slower and random jinking.
 - Aim tolerance as a distance, not an angle: fire when the predicted miss at the target
-  is under about 0.25 m (angle < 0.25 m / range). A fixed 5-degree window wastes heat at
+  is under about 0.25 m (angle < 0.25 m / range). A fixed 5-degree window wastes ammo at
   long range and hesitates at short range.
 - Iterate against one house bot with `run mybot house:heuristic --seeds 40` (or `eval
   --house heuristic`), and confirm on fresh seeds with `--seed-start`.

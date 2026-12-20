@@ -226,7 +226,7 @@ def test_observation_json_serialisable_and_shapes():
 # --- environment object ---------------------------------------------------------
 def test_environment_object():
     assert isinstance(ENV, Environment)
-    assert (ENV.name, ENV.version, ENV.replay_schema) == ("tanks", "0.1.0", "tanks/2")
+    assert (ENV.name, ENV.version, ENV.replay_schema) == ("tanks", "0.2.0", "tanks/3")
     c = ENV.config
     assert (c.steps, c.control_hz, c.series_len) == (1200, 20, 4)
     assert (c.step_budget_s, c.match_budget_s, c.reset_budget_s, c.step_hard_limit_s) == \

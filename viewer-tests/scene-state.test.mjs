@@ -57,3 +57,13 @@ test("isSeek trusts the player's seeked flag over the size of the time step", ()
   assert.equal(isSeek(10, 11, undefined), true); // no flag: infer from a big step
   assert.equal(isSeek(10, 10.1, undefined), false);
 });
+
+test("ammoFraction reads ammo (tanks/3) and converts heat (older replays)", async () => {
+  const { ammoFraction } = await import("../packages/arenabots-tanks/arenabots_tanks/viewer/scene.js");
+  assert.equal(ammoFraction({ ammo: 100 }, { ammo_max: 100 }), 1);
+  assert.equal(ammoFraction({ ammo: 25 }, { ammo_max: 100 }), 0.25);
+  assert.equal(ammoFraction({ heat: 0 }, { heat_max: 100 }), 1);
+  assert.equal(ammoFraction({ heat: 75 }, { heat_max: 100 }), 0.25);
+  assert.equal(ammoFraction({ heat: 120 }, {}), 0);
+  assert.equal(ammoFraction({}, {}), 1);
+});

@@ -17,8 +17,8 @@ Changed in this pass (`arenabots_tanks/params.py`):
 | `HIT_SHOVE_SPEED` (new) | — (contact only, ~2 cm) | **1.2 m/s** | Added to the target's chassis velocity along the shot's heading on a hit. Shove: 23-29 cm head-on (it rolls back), ~9 cm side-on (it slides). Recoil stays physical (~3 cm). |
 | `TURRET_TORQUE` | 0.5 N m (2.5 rad/s) | **1.4 N m (7 rad/s)** | A chassis spinning in place turns at ~6.2 rad/s; the turret now out-turns it, so the turret is the natural aiming tool and driving stays free for positioning. Time constant unchanged (0.1 s), so turret inertia still shows. |
 
-Key unchanged values: `HEALTH_MAX` 100, `DAMAGE` 10 (10 hits to KO), `HEAT_PER_SHOT`
-25, `HEAT_MAX` 100, `HEAT_COOL_PER_S` 20, `COOLDOWN_S` 0.4, top speed ~1.5 m/s,
+Key unchanged values: `HEALTH_MAX` 100, `DAMAGE` 10 (10 hits to KO), `AMMO_PER_SHOT`
+25, `AMMO_MAX` 100, `AMMO_REGEN_PER_S` 20 (named `HEAT_*` before env 0.2.0), `COOLDOWN_S` 0.4, top speed ~1.5 m/s,
 `CONE_HALF_ANGLE` 30°, `POS_NOISE_STD` 0.05 m, `LIDAR_NOISE_STD` 0.02 m,
 `SENSOR_DELAY_STEPS` 2, arena 8 × 8 m.
 
@@ -84,7 +84,7 @@ python -m arenabots_tanks.train_ppo --resume runs/ppo/model.zip --steps 2000000 
 - Why the shaping: without it (earlier runs, 1.5-2.5M steps) the policy learned to sit
   still and fire constantly, winning only when the random bot wandered into its cone (20-50%).
   `--approach-bonus` / `--aim-bonus` taught it to drive toward and track the enemy; stage 1
-  then held the trigger all match (~51 shots, heat-starved when the enemy appeared), which
+  then held the trigger all match (~51 shots, out of ammo when the enemy appeared), which
   `--blind-fire-cost` fixed in stage 2.
 - Memory: each SubprocVecEnv worker holds ~0.8-1.1 GB of commit; on this 16 GB laptop with
   a browser open, 4 workers was the most that ran reliably.

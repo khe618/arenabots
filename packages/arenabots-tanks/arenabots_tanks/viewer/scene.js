@@ -40,6 +40,17 @@ export function isSeek(lastT, t, opts) {
 const DEFAULT_HALF_ANGLE = Math.PI / 6;
 const DEFAULT_RANGE = 12;
 
+/**
+ * A tank's ammo as a 0-1 fraction of the gun's capacity. Replays from env 0.2.0 on (schema
+ * tanks/3) carry `ammo` (starts full, drains per shot); older ones carry `heat` (starts empty,
+ * rises per shot), shown as ammo = heat_max - heat so every replay reads the same way.
+ */
+export function ammoFraction(tank, params = {}) {
+  const max = params.ammo_max ?? params.heat_max ?? 100;
+  const ammo = tank.ammo ?? (tank.heat != null ? max - tank.heat : max);
+  return Math.max(0, Math.min(1, ammo / max));
+}
+
 export function coneGeometryParams(header) {
   const p = (header && header.params) || {};
   return {
@@ -105,7 +116,6 @@ export function createScene(THREE, root, header, meta) {
   const barR = P.barrel_radius ?? 0.02;
   const projR = P.projectile_radius ?? 0.03;
   const hpMax = P.health_max ?? 100;
-  const heatMax = P.heat_max ?? 100;
   const turretZ = chassisZ + ch / 2;
   const cone = coneGeometryParams(h);
 
@@ -322,11 +332,11 @@ export function createScene(THREE, root, header, meta) {
     const el = document.createElement("div");
     el.className = `tk-bars tk-s${s}`;
     el.innerHTML = `<div class="tk-hp"><div class="tk-ghost"></div><div class="tk-fill"></div></div>
-      <div class="tk-row"><span class="tk-num">${Math.round(hpMax)}</span><div class="tk-heat"><div class="tk-fill"></div></div><span class="tk-lbl">HEAT</span></div>`;
+      <div class="tk-row"><span class="tk-num">${Math.round(hpMax)}</span><div class="tk-ammo"><div class="tk-fill"></div></div><span class="tk-lbl">AMMO</span></div>`;
     panel.appendChild(el);
     return {
       el, hp: el.querySelector(".tk-hp > .tk-fill"), ghost: el.querySelector(".tk-ghost"),
-      heat: el.querySelector(".tk-heat > .tk-fill"), num: el.querySelector(".tk-num"), last: "",
+      ammo: el.querySelector(".tk-ammo > .tk-fill"), num: el.querySelector(".tk-num"), last: "",
     };
   });
 
@@ -496,19 +506,19 @@ export function createScene(THREE, root, header, meta) {
     });
   }
 
-  function updateBars(s, tk, heat) {
+  function updateBars(s, tk, am) {
     const b = bars[s];
     if (!b) return;
-    const hp = Math.max(0, tk.hp) / hpMax, gh = Math.max(0, tk.ghost) / hpMax, ht = Math.max(0, Math.min(1, heat / heatMax));
-    const key = `${hp.toFixed(3)}|${gh.toFixed(3)}|${ht.toFixed(3)}`;
+    const hp = Math.max(0, tk.hp) / hpMax, gh = Math.max(0, tk.ghost) / hpMax;
+    const key = `${hp.toFixed(3)}|${gh.toFixed(3)}|${am.toFixed(3)}`;
     if (key === b.last) return;
     b.last = key;
     b.hp.style.transform = `scaleX(${hp})`;
     b.ghost.style.transform = `scaleX(${gh})`;
-    b.heat.style.transform = `scaleX(${ht})`;
+    b.ammo.style.transform = `scaleX(${am})`;
     b.num.textContent = String(Math.max(0, Math.ceil(tk.hp)));
     b.el.classList.toggle("tk-low", hp > 0 && hp <= 0.3);
-    b.el.classList.toggle("tk-hot", ht >= 0.75);
+    b.el.classList.toggle("tk-empty", am < 0.25); // under one shot (25 of 100)
     b.el.classList.toggle("tk-dead", hp <= 0);
   }
 
@@ -563,7 +573,7 @@ export function createScene(THREE, root, header, meta) {
       c.visible = conesOn && !dead;
       c.position.set(f.x, f.y, 0.012 + s * 0.002);
       c.rotation.z = f.yaw + f.tur;
-      updateBars(s, tk, f.heat);
+      updateBars(s, tk, ammoFraction(f, P));
     });
 
     updateProjectiles(frame.proj || [], t, jumped);
@@ -636,12 +646,12 @@ function injectStyle() {
   .tk-s1 .tk-row { flex-direction: row-reverse; }
   .tk-num { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 15px; min-width: 2.2em; letter-spacing: 0.02em; }
   .tk-s1 .tk-num { text-align: right; }
-  .tk-heat { position: relative; flex: 1; height: 5px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,0.08); }
-  .tk-heat > .tk-fill { position: absolute; inset: 0; transform-origin: left center;
-    background: linear-gradient(90deg, #ffd166, #ff8c42 60%, #ff3b3b); }
-  .tk-s1 .tk-heat > .tk-fill { transform-origin: right center; background: linear-gradient(270deg, #ffd166, #ff8c42 60%, #ff3b3b); }
+  .tk-ammo { position: relative; flex: 1; height: 5px; border-radius: 3px; overflow: hidden; background: rgba(255,255,255,0.08); }
+  .tk-ammo > .tk-fill { position: absolute; inset: 0; transform-origin: left center;
+    background: linear-gradient(90deg, #ff8c42, #ffd166); }
+  .tk-s1 .tk-ammo > .tk-fill { transform-origin: right center; background: linear-gradient(270deg, #ff8c42, #ffd166); }
   .tk-lbl { font-size: 10px; letter-spacing: 0.14em; opacity: 0.55; font-weight: 600; }
-  .tk-hot .tk-lbl { color: #ff6b4a; opacity: 1; }
+  .tk-empty .tk-lbl { color: #ff6b4a; opacity: 1; }
   .tk-dead .tk-num { opacity: 0.45; }
   .tk-dmg { position: absolute; left: 0; top: 0; pointer-events: none; font-weight: 800; font-size: 20px;
     letter-spacing: 0.02em; text-shadow: 0 2px 0 rgba(0,0,0,0.55), 0 0 12px rgba(0,0,0,0.4); will-change: transform; }

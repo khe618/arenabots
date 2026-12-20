@@ -91,9 +91,9 @@ MUZZLE_OFFSET = BARREL_LENGTH + BARREL_RADIUS + PROJECTILE_RADIUS + 0.01
 MATCH_STEPS = 1200  # 60 s at CONTROL_HZ
 HEALTH_MAX = 100.0
 DAMAGE = 10.0  # per projectile hit on the enemy tank
-HEAT_PER_SHOT = 25.0
-HEAT_MAX = 100.0  # a shot is allowed only if heat + HEAT_PER_SHOT <= HEAT_MAX
-HEAT_COOL_PER_S = 20.0
+AMMO_MAX = 100.0  # the gun starts full
+AMMO_PER_SHOT = 25.0  # a shot is allowed only if ammo >= AMMO_PER_SHOT
+AMMO_REGEN_PER_S = 20.0  # refills over time, up to AMMO_MAX
 COOLDOWN_S = 0.4  # min time between two shots of one tank
 MUZZLE_SPEED = 14.0  # m/s along the barrel, plus the tank's own velocity
 MUZZLE_PITCH = 0.01  # rad above the barrel axis
