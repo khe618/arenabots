@@ -368,8 +368,8 @@ def run_job(job_dir: Path, *, isolate: bool, cgroup_root: Path = CGROUP_ROOT) ->
       series = {"id", "kind": "series", "status": "done", "matches": [...]}
                match = {"k", "winner", "reason", "swapped", "stats", "bot_time_s", "timeouts",
                         "forfeits", "replay"}
-      either kind may instead be {"id", "kind", "status": "skipped"} (time box, or after an
-      unsafe failure; series also carry "matches": []) or {"id", "kind", "status": "error",
+      either kind may instead be {"id", "kind", "status": "skipped"} (time box, after an
+      unsafe failure, or a series with a bot whose check failed or errored; series also carry "matches": []) or {"id", "kind", "status": "error",
       "error": short message} (series also carry "matches": []; partial matches are dropped).
     "cgroups" says whether the bots ran in per-bot cgroups (isolate mode, writable cgroup2)."""
     start = time.monotonic()
@@ -414,11 +414,15 @@ def run_job(job_dir: Path, *, isolate: bool, cgroup_root: Path = CGROUP_ROOT) ->
         if item["kind"] != "check":
             continue
         results[item["id"]] = _skipped_item(item) if unsafe else guarded(item, _run_check_item)
+    # A bot whose check failed or errored: the site discards its series unrated, so don't play them.
+    unchecked = {item["bot"] for item in items if item["kind"] == "check"
+                 and not (results[item["id"]]["status"] == "done" and results[item["id"]]["ok"])}
     ran_series = False
     for item in items:
         if item["kind"] != "series":
             continue
-        if unsafe or (ran_series and time.monotonic() - start > time_box):
+        if unsafe or unchecked.intersection(item["bots"]) \
+                or (ran_series and time.monotonic() - start > time_box):
             results[item["id"]] = _skipped_item(item)
             continue
         results[item["id"]] = guarded(item, _run_series_item)

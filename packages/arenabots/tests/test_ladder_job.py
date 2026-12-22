@@ -302,14 +302,30 @@ def test_failing_series_is_an_error_item_and_the_job_goes_on(tmp_path, monkeypat
 
 def test_failing_check_is_an_error_item(tmp_path, monkeypatch):
     from arenabots import ladder_job
-    good = zip_bot(tmp_path, "good", "good")
+    good, other = zip_bot(tmp_path, "good", "good"), zip_bot(tmp_path, "other", "good")
     write_job(tmp_path, [{"id": "c1", "kind": "check", "bot": good},
-                         {"id": "s1", "kind": "series", "bots": [good, good], "seeds": [1]}])
+                         {"id": "s1", "kind": "series", "bots": [other, other], "seeds": [1]}])
     monkeypatch.setattr(ladder_job, "run_check", lambda *a, **k: 1 / 0)
     res = run_job(tmp_path, isolate=False)
     assert res["items"][0] == {"id": "c1", "kind": "check", "status": "error",
                                "error": "ZeroDivisionError: division by zero"}
     assert res["items"][1]["status"] == "done"
+
+
+def test_series_of_a_bot_that_failed_its_check_are_skipped(tmp_path):
+    bad, good = zip_bot(tmp_path, "bad", "crash_act"), zip_bot(tmp_path, "good", "good")
+    house = zip_bot(tmp_path, "house", "good")
+    write_job(tmp_path, [{"id": "c1", "kind": "check", "bot": bad},
+                         {"id": "c2", "kind": "check", "bot": good},
+                         {"id": "s1", "kind": "series", "bots": [bad, house], "seeds": [1]},
+                         {"id": "s2", "kind": "series", "bots": [house, bad], "seeds": [1]},
+                         {"id": "s3", "kind": "series", "bots": [good, house], "seeds": [1]}])
+    res = run_job(tmp_path, isolate=False)
+    by_id = {i["id"]: i for i in res["items"]}
+    assert by_id["c1"]["ok"] is False
+    assert by_id["s1"] == {"id": "s1", "kind": "series", "status": "skipped", "matches": []}
+    assert by_id["s2"]["status"] == "skipped"
+    assert by_id["s3"]["status"] == "done" and len(by_id["s3"]["matches"]) == 1
 
 
 def test_unsafe_sandbox_stops_the_job_but_writes_results(tmp_path, monkeypatch):
