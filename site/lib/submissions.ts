@@ -38,17 +38,6 @@ export async function handleCreateSubmission(db: Db, blob: BlobStore, req: Reque
   }
 
   const since = new Date(now.getTime() - RATE_WINDOW_MS);
-  const recent = await db
-    .select({ createdAt: botVersions.createdAt })
-    .from(botVersions)
-    .innerJoin(bots, eq(bots.id, botVersions.botId))
-    .where(and(eq(bots.userId, user.id), eq(bots.env, env), gte(botVersions.createdAt, since)))
-    .orderBy(botVersions.createdAt);
-  if (recent.length >= RATE_LIMIT) {
-    const oldestOfFive = recent[recent.length - RATE_LIMIT].createdAt;
-    const retryAfter = Math.max(1, Math.ceil((oldestOfFive.getTime() + RATE_WINDOW_MS - now.getTime()) / 1000));
-    return json({ error: "rate limit: 5 submissions per 24 hours", retryAfter }, 429, { "retry-after": String(retryAfter) });
-  }
 
   try {
     return await db.transaction(async (tx) => {
@@ -61,6 +50,18 @@ export async function handleCreateSubmission(db: Db, blob: BlobStore, req: Reque
           set: name !== undefined ? { name: botName } : { userId: sql`excluded.user_id` },
         })
         .returning();
+      // Count after the upsert: it row-locks this user's bot for the env, so concurrent
+      // submissions serialize here and each sees the versions committed before it.
+      const recent = await tx
+        .select({ createdAt: botVersions.createdAt })
+        .from(botVersions)
+        .where(and(eq(botVersions.botId, bot.id), gte(botVersions.createdAt, since)))
+        .orderBy(botVersions.createdAt);
+      if (recent.length >= RATE_LIMIT) {
+        const oldestOfFive = recent[recent.length - RATE_LIMIT].createdAt;
+        const retryAfter = Math.max(1, Math.ceil((oldestOfFive.getTime() + RATE_WINDOW_MS - now.getTime()) / 1000));
+        throw new RateLimited(retryAfter); // rolls back the upsert (no rename on a refused submission)
+      }
       const versionId = randomUUID();
       const pathname = `bots/${versionId}.zip`;
       const [version] = await tx
@@ -80,8 +81,19 @@ export async function handleCreateSubmission(db: Db, blob: BlobStore, req: Reque
       return json({ versionId: version.id, number: version.number, pathname, ...grant });
     });
   } catch (e) {
+    if (e instanceof RateLimited) {
+      return json({ error: "rate limit: 5 submissions per 24 hours", retryAfter: e.retryAfter }, 429, {
+        "retry-after": String(e.retryAfter),
+      });
+    }
     if (isUniqueViolation(e)) return json({ error: "another submission is in progress; retry" }, 409);
     throw e;
+  }
+}
+
+class RateLimited extends Error {
+  constructor(readonly retryAfter: number) {
+    super("rate limited");
   }
 }
 

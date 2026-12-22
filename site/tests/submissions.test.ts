@@ -105,6 +105,16 @@ describe("submissions", () => {
     expect(b.retryAfter).toBeLessThanOrEqual(23 * 3600 + 5);
   });
 
+  it("test_rate_limited_submit_does_not_rename_or_add_version", async () => {
+    const { db, blob, token } = await setup();
+    for (let i = 0; i < 5; i++) expect((await submit(db, blob, token, 1, { name: "first" })).res.status).toBe(200);
+    const { res } = await submit(db, blob, token, 1, { name: "renamed" });
+    expect(res.status).toBe(429);
+    const all = await db.select().from(bots);
+    expect(all.map((x) => x.name)).toEqual(["first"]);
+    expect(await db.select().from(botVersions)).toHaveLength(5);
+  });
+
   it("test_size_cap_and_unknown_env_400", async () => {
     const { db, blob, token } = await setup();
     const big = await handleCreateSubmission(db, blob, post(token, { env: ENV, size: 20 * 1024 * 1024 + 1, sha256: SHA }));
