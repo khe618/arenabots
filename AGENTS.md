@@ -18,6 +18,7 @@ Arenabots: players submit Python controllers that fight in physics environments.
 - PPO training: `python -m arenabots_tanks.train_ppo --steps N --out out/ppo --envs 4`; each worker holds ~1 GB of commit memory, so size `--envs` to free RAM and make sure no earlier run is still alive.
 - Watch a replay: `arenabots view <replay.json.gz>` (serves on 127.0.0.1, Ctrl-C to stop).
 - Viewer JS tests (Node 22): `node --test "viewer-tests/*.test.mjs"` (a bare directory argument does not work).
+- Site (`site/`, Next.js + Drizzle; Node 22): `cd site && npm ci`; tests `npx vitest run`; dev server `npm run dev` (PGlite in `site/.pglite/` when `DATABASE_URL` is unset); migrations `npx drizzle-kit generate` (output in `site/drizzle/`); after environment changes re-run `python -m arenabots.export_envs site`.
 
 ## Constraints
 

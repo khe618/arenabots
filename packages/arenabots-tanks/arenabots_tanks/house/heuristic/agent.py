@@ -10,7 +10,7 @@ What it does each control step (20 Hz):
   MUZZLE_SPEED along the barrel plus the shooter's velocity, so in the shooter's frame
   it meets the enemy where rel + v_rel * t lies MUZZLE_SPEED * t away; t is found by
   fixed-point iteration, plus the sensor delay the readings are late by.
-- Firing: when the aim error is under 5 degrees, heat <= 75 and the enemy was seen
+- Firing: when the aim error is under 5 degrees, ammo >= 25 (enough for a shot) and the enemy was seen
   in the last few steps.
 - Driving: closes to / backs off to 2.5-4 m, strafes perpendicular when in range
   (reversing every few seconds or when blocked). The lidar ring steers it: if the
@@ -36,7 +36,7 @@ LIDAR_RAYS = 16
 # --- behaviour ------------------------------------------------------------------------
 NEAR, FAR = 2.5, 4.0  # preferred range band, m
 AIM_TOL = math.radians(5)
-HEAT_GATE = 0.75  # heat / HEAT_MAX
+AMMO_GATE = 0.25  # ammo / AMMO_MAX: one shot costs 25 of 100
 FRESH_S = 0.25  # fire only at an enemy seen this recently
 SEARCH_AFTER_S = 1.5
 AIM_GAIN = 6.0  # 1/s: turret world-rate command per radian of error
@@ -76,7 +76,7 @@ class Agent:
 
     def act(self, obs):
         s = obs["self"]
-        vx_b, vy_b, wz, sy, cy, tur, tur_rate, heat = s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]
+        vx_b, vy_b, wz, sy, cy, tur, tur_rate, ammo = s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]
         yaw = math.atan2(sy, cy)
         # own velocity, world axes
         vx = cy * vx_b - sy * vy_b
@@ -135,7 +135,7 @@ class Agent:
             if lost:  # stale: sweep around the estimate instead of staring at it
                 err = _wrap(want + 1.2 * math.sin(2.5 * t) - tur_now)
             turret = _clip((AIM_GAIN * err + w_aim - wz) / TURRET_MAX_RATE)
-            if fresh and abs(err) < AIM_TOL and heat <= HEAT_GATE:
+            if fresh and abs(err) < AIM_TOL and ammo >= AMMO_GATE:
                 fire = 1.0
 
         # --- drive ----------------------------------------------------------------------

@@ -33,6 +33,9 @@ def test_guide_numbers_match_params():
         f"{P.LIDAR_RAYS} lidar rays",                      # 16 lidar rays
         f"{P.HEALTH_MAX:g} health",                        # 100 health
         f"{P.DAMAGE:g} damage",                            # 10 damage
+        f"starts with {P.AMMO_MAX:g} ammo",                # starts with 100 ammo
+        f"costs {P.AMMO_PER_SHOT:g} ammo",                 # costs 25 ammo
+        f"refills {P.AMMO_REGEN_PER_S:g} per second",      # refills 20 per second
         f"{P.ARENA_SIZE:g} x {P.ARENA_SIZE:g} m",          # 8 x 8 m
         f"{P.LIDAR_MAX:g} m",                              # 6 m
         f"{P.SENSOR_DELAY_STEPS} steps late",              # 2 steps late

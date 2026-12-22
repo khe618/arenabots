@@ -8,17 +8,16 @@ import argparse
 import json
 import shutil
 import sys
-import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 
-from . import registry
+from . import client, registry
 from .botref import resolve
-from .checks import static_check
-from .referee import run_match, run_series
+from .checks import run_check
+from .referee import run_series
 from .replay import read_replay
 
-BUDGET_WARN_FRACTION = 0.8
 
 
 class CliError(Exception):
@@ -175,41 +174,16 @@ def cmd_eval(args) -> int:
 def cmd_check(args) -> int:
     env = _env(args.env)
     bot = _bot(args.bot, env) if args.bot.startswith("house:") else Path(args.bot)
-    problems = static_check(bot)
-    budget = env.config.match_budget_s
-    info = {"bot_time_s": None, "budget_fraction": None, "timeouts": None, "forfeit": None,
-            "reason": None, "log_tail": None}
-    if not problems:
-        opp = "random" if "random" in env.house_bots else next(iter(env.house_bots))
-        tmp = Path(tempfile.mkdtemp(prefix="arenabots-check-"))
-        try:
-            o = run_match(env, (bot, _bot(f"house:{opp}", env)), 0, replay_path=None,
-                          log_dir=tmp / "logs", names=("bot", f"house:{opp}"))
-            t = o.bot_time_s[0]
-            info.update(bot_time_s=t, budget_fraction=t / budget, timeouts=o.timeouts[0],
-                        forfeit=o.forfeits[0], reason=o.result.reason)
-            if o.forfeits[0]:
-                problems.append("bot forfeited the match (crashed, hung, or exceeded the time budget)")
-            if o.timeouts[0]:
-                problems.append(f"{o.timeouts[0]} step(s) exceeded the "
-                                f"{env.config.step_hard_limit_s * 1000:.0f} ms hard limit")
-            if t > BUDGET_WARN_FRACTION * budget:
-                problems.append(f"bot used {t:.2f}s of its {budget:.2f}s match budget ({t / budget:.0%}); "
-                                f"the limit for this check is {BUDGET_WARN_FRACTION:.0%}")
-            log = tmp / "logs" / "bot0.log"
-            if problems and log.is_file():
-                info["log_tail"] = log.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-    ok = not problems
-    payload = {"ok": ok, "env": env.name, "bot": args.bot, "problems": problems, **info}
+    res = run_check(env, bot)
+    ok, problems = res["ok"], res["problems"]
+    payload = {"ok": ok, "env": env.name, "bot": args.bot, **{k: v for k, v in res.items() if k != "ok"}}
     if ok:
-        human = (f"PASS: {args.bot} used {info['bot_time_s']:.2f}s "
-                 f"({info['budget_fraction']:.0%} of budget), no timeouts or forfeits")
+        human = (f"PASS: {args.bot} used {res['bot_time_s']:.2f}s "
+                 f"({res['budget_fraction']:.0%} of budget), no timeouts or forfeits")
     else:
         human = "FAIL: " + args.bot + "\n" + "\n".join(f"  - {p}" for p in problems)
-        if info["log_tail"]:
-            human += "\n  bot log (tail):\n" + "\n".join("    " + x for x in info["log_tail"])
+        if res["log_tail"]:
+            human += "\n  bot log (tail):\n" + "\n".join("    " + x for x in res["log_tail"])
     _emit(args, payload, human)
     return 0 if ok else 1
 
@@ -246,6 +220,95 @@ def cmd_view(args) -> int:
             pass
     finally:
         srv.server_close()
+    return 0
+
+
+def _logged_in_call(fn):
+    try:
+        return fn()
+    except client.ClientError as e:
+        raise CliError(str(e)) from None
+
+
+def cmd_login(args) -> int:
+    _logged_in_call(lambda: client.need(client.api("GET", "/api/me/bots", args.token), "bots"))
+    client.save_token(args.token)
+    url = client.site_url()
+    _emit(args, {"ok": True, "url": url}, f"logged in to {url}")
+    return 0
+
+
+def cmd_submit(args) -> int:
+    env = _env(args.env)
+    bot = Path(args.dir)
+    if not bot.is_dir():
+        raise CliError(f"{bot} is not a directory")
+    token = _logged_in_call(client.load_token)
+    res = run_check(env, bot)
+    if not res["ok"]:
+        human = "check FAILED, nothing submitted:\n" + "\n".join(f"  - {p}" for p in res["problems"])
+        _emit(args, {"ok": False, "error": "check failed", "problems": res["problems"]}, human)
+        return 1
+    try:
+        data = client.zip_bot(bot)
+    except OSError as e:
+        raise CliError(f"cannot read bot files: {type(e).__name__}: {e}") from None
+    if len(data) > client.MAX_ZIP_BYTES:
+        raise CliError(f"zip is {len(data)} bytes; the limit is {client.MAX_ZIP_BYTES} (20 MB)")
+
+    def go():
+        body = {"env": env.name, "size": len(data), "sha256": client.sha256(data)}
+        if args.name:
+            body["name"] = args.name
+        sub = client.api("POST", "/api/submissions", token, body)
+        vid, num, up, ct, pn = client.need(sub, "versionId", "number", "uploadUrl", "clientToken", "pathname")
+        client.upload_to_blob(up, ct, pn, data)
+        try:
+            fin = client.api("POST", f"/api/submissions/{vid}/finalize", token, {})
+        except client.ClientError as e:
+            raise client.ClientError(f"{e}; please resubmit") from None
+        client.need(fin, "state")
+        return num, fin
+
+    num, fin = _logged_in_call(go)
+    notice = fin.get("notice")
+    human = f"submitted version {num}: {fin.get('state')}"
+    if notice:
+        human += f"\nnotice: {notice}"
+    _emit(args, {"ok": True, "version": num, "state": fin.get("state"), "notice": notice}, human)
+    return 0
+
+
+def cmd_status(args) -> int:
+    token = _logged_in_call(client.load_token)
+    path = "/api/me/bots" + ("?env=" + urllib.parse.quote(args.env, safe="") if args.env else "")
+    data = _logged_in_call(lambda: client.api("GET", path, token))
+    lines = []
+    try:
+        bots = data["bots"]
+        for b in bots:
+            lines.append(f"{b['name']} ({b['env']})")
+            for v in b["versions"]:
+                r = v.get("rating") or {}
+                w = v.get("wdl") or {}
+                o = r.get("ordinal")
+                line = (f"  v{v['number']} {v['state']}  rating {o:.1f}" if isinstance(o, (int, float))
+                        else f"  v{v['number']} {v['state']}  rating -")
+                line += (f"  games {v.get('games') or 0}  "
+                         f"{w.get('wins', 0)}W {w.get('draws', 0)}D {w.get('losses', 0)}L")
+                if v.get("failReason"):
+                    line += f"  failed: {v['failReason']}"
+                lines.append(line)
+            for m in b.get("recentMatches") or []:
+                lines.append(f"  match {m['result']} vs {m['opponent']}  {m['url']}")
+        if not isinstance(bots, list):
+            raise TypeError
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise CliError("unexpected response from server") from None
+    if data.get("notice"):
+        lines.append(f"notice: {data['notice']}")
+    _emit(args, {"ok": True, "bots": bots, "notice": data.get("notice")},
+          "\n".join(lines) or "no bots yet")
     return 0
 
 
@@ -306,6 +369,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("replay", help="a .json.gz replay file")
     sp.add_argument("--port", type=int, default=0, help="port to serve on (default: a free one)")
     sp.add_argument("--no-open", action="store_true", help="do not open a browser")
+    sp = add("login", cmd_login, "save an API token from the site's settings/tokens page", env=False)
+    sp.add_argument("--token", required=True)
+    sp = add("submit", cmd_submit, "check, zip and upload a bot to the public ladder")
+    sp.add_argument("dir")
+    sp.add_argument("--name", default=None, help="bot name (default: server picks)")
+    sp = add("status", cmd_status, "show your bots, ratings and recent matches", env=False)
+    sp.add_argument("--env", default=None, help="only this environment")
     return p
 
 

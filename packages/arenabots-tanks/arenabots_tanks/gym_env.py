@@ -18,7 +18,7 @@ Shaping      `aim_bonus` (default 0, off): an extra aim_bonus * (1 - |bearing| /
              the true positions (a bot never sees them; this is training-only).
              `blind_fire_cost` (default 0, off): blind_fire_cost per step the fire
              command is held while the enemy was not visible in the last
-             observation, so the policy saves its heat for when it can aim.
+             observation, so the policy saves its ammo for when it can aim.
              All three are training scaffolds (train_ppo uses them to get past "never finds
              the enemy"); matches are still decided by damage.
 End          `terminated` at a KO (or both tanks at zero health), `truncated` when the
