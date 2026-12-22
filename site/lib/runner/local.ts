@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import os from "node:os";
@@ -63,7 +63,7 @@ function runPython(exe: string, args: string[], timeoutMs: number): Promise<void
       stderr = (stderr + d.toString("utf8")).slice(-STDERR_TAIL);
     });
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      killTree(child.pid);
       reject(new Error(`ladder job timed out after ${timeoutMs} ms`));
     }, timeoutMs);
     child.on("error", (e) => {
@@ -80,4 +80,45 @@ function runPython(exe: string, args: string[], timeoutMs: number): Promise<void
       } else reject(new Error(`ladder job exited with ${code}: ${stderr.trim()}`));
     });
   });
+}
+
+/**
+ * SIGKILL skips the harness's own cleanup, and on POSIX each bot runs in its own session
+ * (`start_new_session`), so killing the referee alone would orphan them. Kill each child's
+ * process group, then the referee. Windows: taskkill /T walks the tree.
+ */
+export function killTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore", windowsHide: true });
+    } catch {
+      /* already gone */
+    }
+    return;
+  }
+  let children: number[] = [];
+  try {
+    children = execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+      .split("\n")
+      .map((l) => l.trim().split(/\s+/).map(Number))
+      .filter(([c, p]) => p === pid && c > 0)
+      .map(([c]) => c);
+  } catch {
+    /* no ps: fall through and kill the referee */
+  }
+  for (const c of children) {
+    for (const target of [-c, c]) {
+      try {
+        process.kill(target, "SIGKILL");
+      } catch {
+        /* not a group leader, or already gone */
+      }
+    }
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    /* already gone */
+  }
 }
